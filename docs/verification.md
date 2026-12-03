@@ -66,8 +66,13 @@ gateway) is pinned separately in
   control API credentials, reader listing with paging, kick endpoints, the WHEP offer with the
   ticket as a Bearer token and the resource read from `location`, trickle and teardown forwarding,
   HLS redirect following with the session cookie carried per reader, and the configured-path cache
-  being dropped when MediaMTX is unreachable, unhealthy or answers 404. The stub is not MediaMTX:
-  this pins what Unifeye sends, not that MediaMTX accepts it.
+  being dropped when MediaMTX is unreachable, unhealthy or answers 404. A body containing
+  "is not configured" (HLS 500, WHEP 400, or a control API error) drops that path, creates it
+  again and retries the request once. The health check compares `GET /v3/info`'s `started` and
+  `GET /v3/config/paths/list` with the paths it remembers, and creates any that are missing. The
+  stub is not MediaMTX: this pins what Unifeye sends, not that MediaMTX accepts it. `started` and
+  the "is not configured" wording were checked against the MediaMTX 1.21.4 source, not against a
+  running process in this change.
 - Standing access: a grant stops holding, and the signal fires, when the session is revoked,
   replaced, idle-expired or past its absolute limit, the preview ends or times out, the subject is
   disabled, a grant or group membership is removed, or the camera is gone; unknown ids never hold;
