@@ -569,10 +569,17 @@ keeps the decisions:
 
 The adapter (`src/server/media/mediamtx.ts`) is the only file that knows MediaMTX's URLs, the
 Bearer-ticket convention, the WHEP `location` format, and the auth hook's body, usernames and
-internal `_src` paths. Its cache of configured paths is dropped
-when MediaMTX may have restarted: all of it when a request cannot connect or the health check
-fails, one stream when MediaMTX answers 404 to a WHEP offer or an HLS playlist for it. The path is
-then configured again the next time a ticket is issued for it, at most 25 seconds later for HLS.
+internal `_src` paths. It remembers how each path was configured. MediaMTX 1.21.4 answers a path
+it no longer has with HLS 500 or WHEP 400 whose body says "is not configured" (never 404). That
+answer drops the one stream, creates it again through the control API and retries the request
+once. The same happens for any control API response with that text. The health check, run at
+startup and on each revocation sweep, reads `started` from `GET /v3/info` and the names from
+`GET /v3/config/paths/list` (configured paths, including on-demand ones nobody is watching). A new
+start time, or a remembered path missing from that list, creates it again. The whole cache is
+still dropped when a request cannot connect or the health check fails, and one stream is dropped
+when MediaMTX answers 404 to a WHEP offer or an HLS playlist (the path exists but nothing is
+publishing, or a segment aged out). A dropped path is configured again the next time a ticket is
+issued for it.
 
 In the other direction, the relay asks the gateway before admitting a viewer, as a relay-neutral
 `ReaderRequest` (reader kind, stream, ticket, reader id) answered by `Media.admit`. MediaMTX asks

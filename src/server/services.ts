@@ -103,6 +103,8 @@ export function startRuntime(): Promise<void> {
       s.state.timers.push(t);
     };
     // After a restart Unifeye has no record of who is watching: remove every reader (fail closed).
+    // The relay health check remembers when MediaMTX started, so a later restart is visible.
+    void s.media.relayHealthy().catch(() => {});
     void s.media.sweep().catch(() => {});
     void syncNow(s);
     every(30, "camera sync", () => syncNow(s));
@@ -116,7 +118,8 @@ export function startRuntime(): Promise<void> {
     void checkRelay().catch(() => {});
     every(30, "TURN relay check", checkRelay);
     // Backstop: time limits that passed unnoticed become access changes, and the relay is re-checked regardless.
-    every(c.REVOCATION_SWEEP_SECONDS, "revocation sweep", () => { s.access.expireDue(); return s.media.sweep(); });
+    // The same pass notices a restarted MediaMTX (its start time changed, or a path is gone) and creates those paths again.
+    every(c.REVOCATION_SWEEP_SECONDS, "revocation sweep", () => { s.access.expireDue(); void s.media.relayHealthy().catch(() => {}); return s.media.sweep(); });
     every(Math.min(60, c.OIDC_RECHECK_SECONDS), "identity re-validation", () => s.oidc.reconcile());
     every(300, "housekeeping", async () => { await s.recordings.cleanup(); s.sessions.purgeExpired(); s.local.purgeCodes(); });
     void checkForUpdate();

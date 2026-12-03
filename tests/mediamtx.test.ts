@@ -91,9 +91,9 @@ describe("MediaMTX adapter: control API", () => {
     answer = status(500);
     await expect(relay.readers("webrtc")).rejects.toThrow(/list failed/);
   });
-  it("reports health from the paths list, and an unreachable relay as down without throwing", async () => {
+  it("reports health from the relay info, and an unreachable relay as down without throwing", async () => {
     expect(await relay.healthy()).toBe(true);
-    expect(lines()).toEqual(["GET /v3/paths/list?itemsPerPage=1"]);
+    expect(lines()).toEqual(["GET /v3/info", "GET /v3/config/paths/list?itemsPerPage=100&page=0"]);
     expect(seen[0].headers.authorization).toBe(API_AUTH);
     answer = status(401);
     expect(await relay.healthy()).toBe(false);
@@ -138,6 +138,182 @@ describe("MediaMTX adapter: forgetting configured paths when MediaMTX may have r
     answer = status(404);
     expect(await relay.hlsReader("c_b_wall").fetch("seg9.mp4", "", "t")).toEqual({ outcome: "not_found" }); // a segment that aged out is not a missing path
     expect(await again()).toEqual([]);
+  });
+});
+
+describe("MediaMTX adapter: a path MediaMTX says is not configured", () => {
+  const src = { kind: "command", command: "x" } as const;
+  const phrase = (path: string) => JSON.stringify({ status: "error", error: `path '${path}' is not configured` });
+  const json = (res: ServerResponse, code: number, body: string) => { res.writeHead(code, { "content-type": "application/json" }); res.end(body); };
+  const adds = () => seen.filter((r) => r.method === "POST" && r.url.includes("/config/paths/add/")).map((r) => r.url.split("/").pop());
+
+  it("creates the path again and retries a WHEP 400 once", async () => {
+    await relay.ensureStream("c_a_wall", src);
+    seen = [];
+    let n = 0;
+    answer = (r, res) => {
+      if (!r.url.includes("/whep")) return ok(res);
+      n++;
+      if (n === 1) return json(res, 400, phrase("c_a_wall"));
+      res.writeHead(201, { "content-type": "application/sdp", location: "/c_a_wall/whep/01234567-89ab-cdef-0123-456789abcdef", etag: '"e"' });
+      res.end("v=0 answer");
+    };
+    expect(await relay.whepCreate("c_a_wall", "t", "o")).toEqual({ outcome: "created", sdp: "v=0 answer", resource: "01234567-89ab-cdef-0123-456789abcdef", etag: '"e"' });
+    expect(lines()).toEqual(["POST /whep-listener/c_a_wall/whep", "POST /v3/config/paths/add/c_a_wall", "POST /whep-listener/c_a_wall/whep"]);
+    expect(JSON.parse(seen[1].body)).toEqual({ source: "publisher", runOnDemand: "x", runOnDemandRestart: true, runOnDemandCloseAfter: "10s" });
+    // The path is remembered again, so the next setup sends nothing.
+    seen = []; answer = (_, res) => ok(res);
+    await relay.ensureStream("c_a_wall", src);
+    expect(seen).toHaveLength(0);
+  });
+
+  it("creates the path again and retries an HLS 500 once, including a segment", async () => {
+    await relay.ensureStream("c_a_wall", src);
+    seen = [];
+    let n = 0;
+    answer = (r, res) => {
+      if (!r.url.includes("/hls-listener/")) return ok(res);
+      n++;
+      if (n === 1) return json(res, 500, phrase("c_a_wall"));
+      res.writeHead(200, { "content-type": "application/vnd.apple.mpegurl" }); res.end("#EXTM3U\n");
+    };
+    const list = await relay.hlsReader("c_a_wall").fetch("index.m3u8", "", "t");
+    expect(list.outcome === "ok" && await new Response(list.body).text()).toBe("#EXTM3U\n");
+    expect(lines()).toEqual(["GET /hls-listener/c_a_wall/index.m3u8", "POST /v3/config/paths/add/c_a_wall", "GET /hls-listener/c_a_wall/index.m3u8"]);
+    seen = []; n = 0;
+    answer = (r, res) => {
+      if (!r.url.includes("/hls-listener/")) return ok(res);
+      n++;
+      if (n === 1) return json(res, 500, phrase("c_a_wall"));
+      res.writeHead(200, { "content-type": "video/mp4" }); res.end("bytes");
+    };
+    const seg = await relay.hlsReader("c_a_wall").fetch("seg1.mp4", "", "t");
+    expect(seg.outcome === "ok" && await new Response(seg.body).text()).toBe("bytes");
+    expect(lines().filter((l) => l.startsWith("GET"))).toHaveLength(2);
+  });
+
+  it("retries a WHEP trickle and a control API call once, and does not try a third time", async () => {
+    await relay.ensureStream("c_a_wall", src);
+    seen = [];
+    let n = 0;
+    answer = (r, res) => {
+      if (r.method !== "PATCH") return ok(res);
+      n++;
+      if (n === 1) return json(res, 400, phrase("c_a_wall"));
+      res.writeHead(204); res.end();
+    };
+    expect(await relay.whepTrickle("c_a_wall", "01234567-89ab-cdef-0123-456789abcdef", "a=candidate", { "content-type": "application/trickle-ice-sdpfrag" })).toBe(204);
+    expect(lines()).toEqual(["PATCH /whep-listener/c_a_wall/whep/01234567-89ab-cdef-0123-456789abcdef", "POST /v3/config/paths/add/c_a_wall", "PATCH /whep-listener/c_a_wall/whep/01234567-89ab-cdef-0123-456789abcdef"]);
+
+    seen = []; n = 0;
+    answer = (r, res) => {
+      if (!r.url.includes("/sessions/list")) return ok(res);
+      n++;
+      if (n === 1) return json(res, 500, phrase("c_a_wall"));
+      ok(res, { pageCount: 1, items: [{ id: "a" }] });
+    };
+    expect((await relay.readers("webrtc")).map((x) => x.id)).toEqual(["a"]);
+    expect(lines()).toEqual(["GET /v3/webrtc/sessions/list?itemsPerPage=100&page=0", "POST /v3/config/paths/add/c_a_wall", "GET /v3/webrtc/sessions/list?itemsPerPage=100&page=0"]);
+
+    seen = [];
+    answer = (r, res) => r.url.includes("/whep") ? json(res, 400, phrase("c_a_wall")) : ok(res);
+    expect(await relay.whepCreate("c_a_wall", "t", "o")).toEqual({ outcome: "failed" });
+    expect(seen.filter((r) => r.url.includes("/whep"))).toHaveLength(2);
+    expect(adds()).toEqual(["c_a_wall"]);
+  });
+
+  it("leaves the cache alone for a different error, and does not loop when creating the path is itself refused that way", async () => {
+    await relay.ensureStream("c_a_wall", src);
+    seen = [];
+    answer = (r, res) => json(res, 500, JSON.stringify({ status: "error", error: "server error" }));
+    expect(await relay.whepCreate("c_a_wall", "t", "o")).toEqual({ outcome: "failed" });
+    expect(lines()).toEqual(["POST /whep-listener/c_a_wall/whep"]);
+    seen = [];
+    answer = (_, res) => ok(res);
+    await relay.ensureStream("c_a_wall", src);
+    expect(seen).toHaveLength(0); // still cached: an ordinary failure is not a missing path
+    answer = (r, res) => json(res, 400, phrase("c_cam2_wall"));
+    await expect(relay.ensureStream("c_cam2_wall", src)).rejects.toThrow(/path setup failed \(400\)/);
+    expect(lines().slice(0, 2)).toEqual(["POST /v3/config/paths/add/c_cam2_wall", "POST /v3/config/paths/replace/c_cam2_wall"]);
+    expect(seen).toHaveLength(2);
+  });
+});
+
+describe("MediaMTX adapter: recreating paths after a restart", () => {
+  const src = { kind: "command", command: "x" } as const;
+  const retimed = { kind: "rtsp" as const, url: "rtsps://nvr/secret", tlsFingerprint: "AB:CD", retimeAudio: true };
+  let started = "2026-11-30T00:00:00.000Z";
+  let configured = new Set<string>();
+  const adds = () => seen.filter((r) => r.method === "POST" && r.url.includes("/config/paths/add/")).map((r) => decodeURIComponent(r.url.split("/").pop() ?? ""));
+
+  beforeEach(async () => {
+    started = "2026-11-30T00:00:00.000Z";
+    configured = new Set<string>();
+    answer = (r, res) => {
+      if (r.url.startsWith("/v3/info")) return ok(res, { version: "1.21.4", started });
+      if (r.url.includes("/config/paths/list")) {
+        const page = Number(new URL(r.url, "http://localhost").searchParams.get("page") ?? "0");
+        const items = [...configured].sort();
+        const slice = items.slice(page * 100, page * 100 + 100).map((name) => ({ name }));
+        return ok(res, { pageCount: Math.max(1, Math.ceil(items.length / 100)), itemCount: items.length, items: slice });
+      }
+      if (r.url.includes("/config/paths/add/")) configured.add(decodeURIComponent(r.url.split("/").pop() ?? ""));
+      ok(res);
+    };
+    await relay.ensureStream("c_a_wall", src);
+    await relay.ensureStream("c_b_wall", src);
+    configured = new Set(["c_a_wall", "c_b_wall"]);
+    seen = [];
+  });
+
+  it("keeps paths that the relay still has, and reads every page of the list", async () => {
+    answer = (r, res) => {
+      if (r.url.startsWith("/v3/info")) return ok(res, { version: "1.21.4", started });
+      if (r.url.includes("page=0")) return ok(res, { pageCount: 2, items: [{ name: "c_a_wall" }] });
+      if (r.url.includes("page=1")) return ok(res, { pageCount: 2, items: [{ name: "c_b_wall" }] });
+      return ok(res);
+    };
+    expect(await relay.healthy()).toBe(true);
+    expect(lines()).toEqual(["GET /v3/info", "GET /v3/config/paths/list?itemsPerPage=100&page=0", "GET /v3/config/paths/list?itemsPerPage=100&page=1"]);
+    expect(adds()).toEqual([]);
+  });
+
+  it("creates every remembered path again when the relay's start time changes", async () => {
+    expect(await relay.healthy()).toBe(true); // records the start time; both paths are present
+    expect(adds()).toEqual([]);
+    started = "2026-12-03T00:00:00.000Z";
+    configured = new Set();
+    seen = [];
+    expect(await relay.healthy()).toBe(true);
+    expect(adds()).toEqual(["c_a_wall", "c_b_wall"]);
+    seen = [];
+    await relay.ensureStream("c_a_wall", src);
+    await relay.ensureStream("c_b_wall", src);
+    expect(seen).toHaveLength(0);
+  });
+
+  it("creates only the paths missing from the list, including an internal path", async () => {
+    expect(await relay.healthy()).toBe(true);
+    configured.delete("c_b_wall");
+    seen = [];
+    expect(await relay.healthy()).toBe(true);
+    expect(adds()).toEqual(["c_b_wall"]);
+    seen = [];
+    await relay.ensureStream("c_cam1_focus", retimed);
+    configured = new Set(["c_a_wall", "c_b_wall", "c_cam1_focus"]); // the internal path was lost; the camera path is still there
+    seen = [];
+    expect(await relay.healthy()).toBe(true);
+    expect(adds()).toEqual(["c_cam1_focus_src", "c_cam1_focus"]);
+    // The camera path already existed, so a refused add is replaced.
+    answer = (r, res) => {
+      if (r.url.startsWith("/v3/info")) return ok(res, { version: "1.21.4", started });
+      if (r.url.includes("/config/paths/list")) return ok(res, { pageCount: 1, items: ["c_a_wall", "c_b_wall", "c_cam1_focus"].map((name) => ({ name })) });
+      if (r.url.includes("/add/c_cam1_focus") && !r.url.endsWith("_src")) { res.writeHead(400); return res.end(); }
+      ok(res);
+    };
+    seen = [];
+    expect(await relay.healthy()).toBe(true);
+    expect(lines().filter((l) => l.startsWith("POST"))).toEqual(["POST /v3/config/paths/add/c_cam1_focus_src", "POST /v3/config/paths/add/c_cam1_focus", "POST /v3/config/paths/replace/c_cam1_focus"]);
   });
 });
 
