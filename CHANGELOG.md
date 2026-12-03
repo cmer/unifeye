@@ -1,5 +1,10 @@
 # CHANGELOG
 
+## 1.5.2 - 2026-12-03
+
+### Fixed
+- Live video comes back on its own after the server that sends it restarts, instead of every camera staying blank until Unifeye is restarted.
+
 ## 1.5.1 - 2026-11-20
 
 ### Fixed
