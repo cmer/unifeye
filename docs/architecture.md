@@ -764,10 +764,12 @@ threshold it uses is in one settings object, `PLACEMENT`. Its other files (`pict
 
 - **The recorder's own times (stamps).** An export has no times inside, but Protect's playback
   stream (the websocket its own timeline player uses, `/proxy/protect/ws/playback`) sends the same
-  GOPs one fragment each, and every fragment says when its first frame was recorded.
-  `recordedStamps` (`src/server/protect/playback-stream.ts`) reads only those times; the media still
-  comes from the export, whose GOPs they are matched with one to one (a fragment that starts without
-  a keyframe continues the GOP before it). The stream is not part of Protect's published API: when it
+  GOPs, almost always one fragment each, and every fragment says when its first frame was recorded
+  and how long each frame runs. `recordedStamps` (`src/server/protect/playback-stream.ts`) reads only
+  those times; the media still comes from the export, whose GOPs they are matched with one to one (a
+  fragment that starts without a keyframe continues the GOP before it; a keyframe further into a
+  fragment, where a camera started a GOP early, is a GOP of its own in the export and is timed from
+  the frames before it). The stream is not part of Protect's published API: when it
   fails, or its count does not fit the export, everything below marked "without stamps" applies
   instead. The mock recorder gives stamps too.
   - The low channel's stamps follow the camera to within about a second and show every hole in the

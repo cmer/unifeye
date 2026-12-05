@@ -89,7 +89,7 @@ describe("the video track", () => {
 
 describe("a fragment's start", () => {
   it("reads the video track's 64-bit start", () => {
-    expect(fragmentStart(moof([[1, BigInt(99), KEY], [2, ticks(T), KEY]]), 2)).toEqual({ at: Number(ticks(T)), key: true });
+    expect(fragmentStart(moof([[1, BigInt(99), KEY], [2, ticks(T), KEY]]), 2)).toEqual({ at: Number(ticks(T)), key: true, later: [] });
     expect(fragmentStart(moof([[1, BigInt(99), KEY]]), 2)).toBeNull();
   });
 
@@ -112,6 +112,28 @@ describe("collecting the stamps", () => {
     for (const [t, b] of [[250, INIT] as [number, Buffer], ...fragment(moof([[1, BigInt(5), KEY], [2, ticks(T), KEY]])), ...fragment(moof([[2, ticks(T + 2000), KEY]])),
       ...fragment(moof([[2, ticks(T + 3000), DELTA]], "sample")), ...fragment(moof([[2, ticks(T + 4000) + BigInt(180), KEY]], "default"))]) c.frame(t, b);
     expect(c.stamps).toEqual([T, T + 2000, T + 4002]);
+  });
+
+  it("gives a GOP of its own to a keyframe inside a fragment", () => {
+    // Seen on a real recorder: a camera started a GOP 964 ms into another, and both came in one
+    // fragment, while the export holds them as two GOPs. Without its stamp every later GOP took the
+    // stamp of the one before, and the whole stretch lost its stamps.
+    const run = (samples: [number, number][]) => full("trun", 0, 0x1 | 0x100 | 0x200 | 0x400, u32(samples.length), u32(0), ...samples.flatMap(([dur, flags]) => [u32(dur), u32(100), u32(flags)]));
+    const one = (at: bigint, ...runs: Buffer[]) => box("moof", full("mfhd", 0, 0, u32(1)), box("traf", full("tfhd", 0, 0, u32(2)), full("tfdt", 1, 0, u64(at)), ...runs));
+    const ms = (n: number) => n * 90, DELTA_SAMPLE = 0x1010000;
+    const split = one(ticks(T + 2000), run([[ms(40), KEY], [ms(40), DELTA_SAMPLE], [ms(884), DELTA_SAMPLE], [ms(40), KEY], [ms(40), DELTA_SAMPLE]]));
+    expect(fragmentStart(split, 2)).toEqual({ at: Number(ticks(T + 2000)), key: true, later: [ms(964)] });
+    // Across two runs, and a fragment that starts mid-GOP but has a keyframe later.
+    const late = one(ticks(T + 5000), run([[ms(500), DELTA_SAMPLE]]), run([[ms(300), DELTA_SAMPLE], [ms(40), KEY]]));
+    expect(fragmentStart(late, 2)).toEqual({ at: Number(ticks(T + 5000)), key: false, later: [ms(800)] });
+    const c = stampCollector();
+    for (const [t, b] of [[250, INIT] as [number, Buffer], ...fragment(moof([[2, ticks(T), KEY]])), ...fragment(split), ...fragment(late), ...fragment(moof([[2, ticks(T + 8000), KEY]]))]) c.frame(t, b);
+    expect(c.stamps).toEqual([T, T + 2000, T + 2964, T + 5800, T + 8000]);
+  });
+
+  it("tells no later keyframe without the lengths of the frames before it", () => {
+    const noLengths = box("moof", full("mfhd", 0, 0, u32(1)), box("traf", full("tfhd", 0, 0, u32(2)), full("tfdt", 1, 0, u64(BigInt(0))), full("trun", 0, 0x1 | 0x400, u32(2), u32(0), u32(KEY), u32(KEY))));
+    expect(fragmentStart(noLengths, 2)).toEqual({ at: 0, key: true, later: [] });
   });
 
   it("keeps a first fragment that starts without a keyframe", () => {
