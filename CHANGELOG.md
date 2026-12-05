@@ -1,5 +1,11 @@
 # CHANGELOG
 
+## 1.5.3 - 2026-12-04
+
+### Fixed
+- Jumping to a moment in a recording no longer replays the first few seconds.
+- Recordings play in order. Some minutes could jump ahead and back, mostly where little was moving.
+
 ## 1.5.2 - 2026-12-03
 
 ### Fixed
