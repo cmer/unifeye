@@ -7,7 +7,7 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { Input } from "@/components/ui/input";
 import { Popover, PopoverContent, PopoverDescription, PopoverHeader, PopoverTitle, PopoverTrigger } from "@/components/ui/popover";
 import { api, dateInput, dayBounds, EVENT_COLOR, EVENT_LABEL, fmtDay, fmtShort, fmtTime, mediaUrl, timeInput, zonedParts, zonedToUtc, type ActivityEvent, type Camera } from "./api";
-import { Empty, fail, RecMark, Select, useApp, useRecording } from "./app";
+import { Empty, fail, RecMark, Select, SidebarOpener, useApp, useRecording } from "./app";
 import { LiveVideo, type LiveInfo, type Transport, type VideoSource } from "./live";
 import { LoadingSpinner, RecordedVideo } from "./recorded-video";
 import { windowStart } from "./recorded-playback";
@@ -358,6 +358,7 @@ export function Player({ cameraId }: { cameraId: string }) {
       {skipNote && !live && <div key={skipNote.n} role="status" className="pointer-events-none absolute top-16 left-1/2 -translate-x-1/2 rounded-md bg-black/75 px-2.5 py-1 text-sm font-medium whitespace-nowrap">{skipNote.text}</div>}
       <div className={`absolute inset-x-0 top-0 flex items-center gap-2.5 bg-gradient-to-b from-black/70 to-transparent px-4 pt-3.5 pb-10 transition-opacity ${idle ? "opacity-0" : ""}`}>
         <Button variant="ghost" size="icon" className={ghost} aria-label="Back to cameras" onClick={back}><ArrowLeft /></Button>
+        <SidebarOpener className={ghost} />
         <b className="truncate text-[15px] font-semibold">{cam.name}</b>
         {showLive ? <LiveLabel info={via} forced={!!force} /> : <span className="text-xs text-zinc-300">Recorded</span>}
         <span className="flex-1" />

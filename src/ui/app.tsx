@@ -130,7 +130,9 @@ function AppSidebar() {
         <div className="flex items-center gap-2 px-2 py-1.5">
           <BrandMark className="size-7 rounded-md" />
           <span className="font-semibold">Unifeye</span>
-          {me.mode === "mock" && <span className="ml-auto rounded-full border px-2 py-0.5 text-xs text-muted-foreground" title="Cameras, recordings and activity are simulated">Demo cameras</span>}
+          <span className="flex-1" />
+          {me.mode === "mock" && <span className="rounded-full border px-2 py-0.5 text-xs text-muted-foreground" title="Cameras, recordings and activity are simulated">Demo cameras</span>}
+          <SidebarCloser />
         </div>
         <button type="button" onClick={() => { if (isMobile) setOpenMobile(false); openPalette(); }} className="flex h-8 items-center gap-2 rounded-md border border-sidebar-border bg-background px-2 text-sm text-muted-foreground outline-none hover:bg-sidebar-accent focus-visible:ring-2 focus-visible:ring-sidebar-ring dark:bg-input/30">
           <Search className="size-4 shrink-0" /><span className="flex-1 text-left">Go to…</span>
@@ -219,7 +221,14 @@ function ChangePassword({ onClose }: { onClose: () => void }) {
 export function SidebarOpener({ className = "" }: { className?: string }) {
   const { open, toggleSidebar, isMobile } = useSidebar();
   if (open && !isMobile) return null;
-  return <Button variant="ghost" size="icon" className={className} aria-label="Show sidebar" data-sidebar="trigger" onClick={toggleSidebar}><PanelLeft /></Button>;
+  const label = "Show sidebar";
+  return <Button variant="ghost" size="icon" className={className} aria-label={label} title={isMobile ? label : `${label} (${shortcutLabel("B")})`} data-sidebar="trigger" onClick={toggleSidebar}><PanelLeft /></Button>;
+}
+/** Button in the sidebar's own header. Hides it, or keeps it open while it is only showing from the screen edge. */
+function SidebarCloser() {
+  const { open, toggleSidebar, isMobile } = useSidebar();
+  const label = isMobile || open ? "Hide sidebar" : "Keep sidebar open";
+  return <Button variant="ghost" size="icon-sm" className="-mr-1 shrink-0 text-muted-foreground" aria-label={label} title={isMobile ? label : `${label} (${shortcutLabel("B")})`} data-sidebar="trigger" onClick={toggleSidebar}><PanelLeft /></Button>;
 }
 export function PageHeader({ title, children }: { title: string; children?: React.ReactNode }) {
   return <div className="mb-4 flex min-h-9 flex-wrap items-center gap-2"><SidebarOpener className="-ml-2" /><h1 className="text-xl font-semibold">{title}</h1><span className="flex-1" />{children}</div>;
