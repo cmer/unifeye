@@ -357,7 +357,8 @@ gateway) is pinned separately in
   method off.
 - Operations: clean install, upgrade from the previous schema with a pre-migration backup, failed
   migration leaving data intact, newer-database refusal, backup integrity under WAL, restore into a
-  clean location with permissions preserved and sessions revoked, corrupt backup rejection.
+  clean location with permissions preserved and sessions revoked, corrupt backup rejection, no
+  `-wal`/`-shm` left beside a backup after writing or checking it, and pruning of leftovers.
 - Time zones: 23- and 25-hour days, the repeated autumn hour, the skipped spring hour.
 
 **Checked by hand against a real MediaMTX 1.21.4 process, mock cameras:**
