@@ -206,8 +206,18 @@ gateway) is pinned separately in
   high GOP more than 2 s from its stamp; the recorder stamps on time now, so more would be a
   misplacement. Two independent reviews of the code found the same cause. One also found that
   playback went back to the moment clicked, replaying up to 10 s, when the high-resolution order
-  arrived after a seek; it now plays on (`tests/player.test.ts`). Not yet checked in a browser or
-  deployed. Where neither channel recorded, time is still missing.
+  arrived after a seek; it now plays on (`tests/player.test.ts`). Deployed in 1.5.3; not yet
+  checked in a browser. Where neither channel recorded, time is still missing.
+- A GOP the stamps missed (2026-12-04, same recorder, read-only). After 1.5.3 was deployed, one
+  minute played back was still placed by pictures alone: the recorder gave 20 stamps for 21 high
+  GOPs. Its playback stream had sent two GOPs in one fragment, the second starting 964 ms in, and
+  only each fragment's first frame was read, so every later GOP took the stamp of the one before
+  and the count no longer fit. Keyframes inside a fragment are now timed from the frames' lengths
+  (`tests/playback-stream.test.ts`), and `capture.mjs` reads them the same way. Every one of `d0`
+  to `d20` already had one stamp per keyframe in both files; `d21`, captured around that minute,
+  has 58 high keyframes, which used to get 57 stamps and are now all stamped, and `windows.mts`
+  plays its 177 s with nothing out of order (before, it had no stamps to place by). The playback
+  cache moved to `.v6` so minutes placed without stamps are built again.
 - Why the recorder has the holes (2026-11-20, same UNVR G2 Pro, Protect 7.3.74, read-only over
   SSH). Its disks were 10 to 20% busy and wrote about 7 MB/s. Its network card's receive buffer
   overflowed about 770 times a second during the day (`ethtool -S eth0`: `mmc_rx_fifo_overflow`,

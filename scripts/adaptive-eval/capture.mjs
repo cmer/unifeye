@@ -129,22 +129,41 @@ function stampsOf(headers, camera, channel, startMs, endMs) {
         else if (type === 255 && moofs) {
           // The video track's time, and whether its first frame is a keyframe (bit 16 of its flags clear).
           // The recorder cuts a GOP in two where one of its own files ends; the second half starts
-          // without a keyframe and belongs to the GOP before, as in the export.
-          let track = null, at = null, flags = null;
+          // without a keyframe and belongs to the GOP before, as in the export. A keyframe further in
+          // (a camera starting a GOP early, both in one fragment) is a GOP of its own in the export, so
+          // it gets a stamp too, from the frames' lengths. As in src/server/protect/playback-stream.ts.
+          let track = null, at = null, defDur = null, defFlags = null;
+          const samples = [];
           for (const [path, body] of boxes(Buffer.concat(moofs))) {
             if (path.endsWith("tfhd")) {
               track = body.readUInt32BE(4);
-              const f = body.readUInt32BE(0) & 0xffffff, o = 8 + (f & 1 ? 8 : 0) + (f & 2 ? 4 : 0) + (f & 8 ? 4 : 0) + (f & 16 ? 4 : 0);
-              if (track === 1 && f & 32 && o + 4 <= body.length) flags = body.readUInt32BE(o);
+              const f = body.readUInt32BE(0) & 0xffffff;
+              let o = 8 + (f & 1 ? 8 : 0) + (f & 2 ? 4 : 0);
+              if (f & 8) { defDur = body.readUInt32BE(o); o += 4; }
+              if (f & 16) o += 4;
+              if (track === 1 && f & 32 && o + 4 <= body.length) defFlags = body.readUInt32BE(o);
             } else if (track !== 1) continue;
             else if (path.endsWith("tfdt")) at = body[0] === 1 ? Number(body.readBigUInt64BE(4)) : body.readUInt32BE(4);
             else if (path.endsWith("trun")) {
-              const f = body.readUInt32BE(0) & 0xffffff, o = 8 + (f & 1 ? 4 : 0);
-              if (f & 4) flags = body.readUInt32BE(o);
-              else if (f & 0x400) flags = body.readUInt32BE(o + (f & 0x100 ? 4 : 0) + (f & 0x200 ? 4 : 0));
+              const f = body.readUInt32BE(0) & 0xffffff, n = body.readUInt32BE(4);
+              let o = 8 + (f & 1 ? 4 : 0), first = null;
+              if (f & 4) { first = body.readUInt32BE(o); o += 4; }
+              for (let k = 0; k < n; k++) {
+                let dur = defDur, flags = defFlags;
+                if (f & 0x100) { dur = body.readUInt32BE(o); o += 4; }
+                if (f & 0x200) o += 4;
+                if (f & 0x400) { flags = body.readUInt32BE(o); o += 4; }
+                if (f & 0x800) o += 4;
+                if (k === 0 && first != null) flags = first;
+                samples.push({ dur, flags });
+              }
             }
           }
-          if (at != null && (!stamps.length || flags == null || !(flags & 0x10000))) stamps.push(at);
+          const isKey = (flags) => flags == null || !(flags & 0x10000);
+          if (at != null && (!stamps.length || isKey(samples[0]?.flags ?? defFlags))) stamps.push(at);
+          for (let k = 0, after = 0; at != null && k < samples.length && samples[k].dur != null; after += samples[k].dur, k++) {
+            if (k && samples[k].flags != null && isKey(samples[k].flags)) stamps.push(at + after);
+          }
           moofs = null;
         }
       }

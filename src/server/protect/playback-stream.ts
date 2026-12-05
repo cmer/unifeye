@@ -1,10 +1,10 @@
 /**
  * Reads the recorder's time for every GOP of a stretch from Protect's playback stream, the websocket
  * its own timeline player uses (`/proxy/protect/ws/playback`). The stream is the same run of GOPs an
- * export of that stretch holds, cut into one fragment per GOP, and each fragment says when its
- * first frame was recorded (the video track's `tfdt`, counted from 1970). An export has no times
- * inside at all, so this is the only way to learn them. Only the times are kept here; the media
- * itself still comes from the export.
+ * export of that stretch holds, cut into fragments of (almost always) one GOP each, and each
+ * fragment says when its first frame was recorded (the video track's `tfdt`, counted from 1970) and
+ * how long each frame runs. An export has no times inside at all, so this is the only way to learn
+ * them. Only the times are kept here; the media itself still comes from the export.
  *
  * The stream is not part of Protect's published API (seen on Protect 7.3): anything unexpected gives
  * null and callers carry on without stamps. It only reads.
@@ -71,24 +71,54 @@ export function videoTrack(moov: Buffer): { id: number; timescale: number } | nu
 /**
  * When a fragment's first frame of track `id` was recorded, in the track's ticks, and whether that
  * frame is a keyframe; null when the fragment has no such track. The recorder cuts a GOP in two
- * where one of its own files ends, and the second half then starts without a keyframe.
+ * where one of its own files ends, and the second half then starts without a keyframe. `later` holds
+ * any further keyframes inside the fragment, in ticks after `at`: the recorder usually sends one GOP
+ * per fragment, but sometimes a camera starts a new GOP early and both share a fragment (seen a
+ * second apart), while the export still holds them as two GOPs.
  */
-export function fragmentStart(moof: Buffer, id: number): { at: number; key: boolean } | null {
+export function fragmentStart(moof: Buffer, id: number): { at: number; key: boolean; later: number[] } | null {
   const m = child(moof, "moof") ?? moof;
   for (const [t, traf] of boxes(m)) {
     if (t !== "traf") continue;
-    const tfhd = child(traf, "tfhd"), tfdt = child(traf, "tfdt"), trun = child(traf, "trun");
+    const tfhd = child(traf, "tfhd"), tfdt = child(traf, "tfdt");
     if (!tfhd || !tfdt || tfhd.readUInt32BE(4) !== id) continue;
-    // The first sample's flags: its own, else the run's, else the fragment's default. Bit 16 set: not a keyframe.
-    let flags: number | null = null;
+    // Each sample's flags: its own, else the run's first-sample flags (first sample only), else the
+    // fragment's default. Bit 16 set: not a keyframe. Its length: its own, else the fragment's default.
     const hf = tfhd.readUInt32BE(0) & 0xffffff;
-    if (hf & 0x20) { const o = 8 + (hf & 0x1 ? 8 : 0) + (hf & 0x2 ? 4 : 0) + (hf & 0x8 ? 4 : 0) + (hf & 0x10 ? 4 : 0); if (o + 4 <= tfhd.length) flags = tfhd.readUInt32BE(o); }
-    if (trun && trun.length >= 8) {
-      const rf = trun.readUInt32BE(0) & 0xffffff, o = 8 + (rf & 0x1 ? 4 : 0);
-      if (rf & 0x4) { if (o + 4 <= trun.length) flags = trun.readUInt32BE(o); }
-      else if (rf & 0x400) { const s = o + (rf & 0x100 ? 4 : 0) + (rf & 0x200 ? 4 : 0); if (s + 4 <= trun.length) flags = trun.readUInt32BE(s); }
+    let o = 8 + (hf & 0x1 ? 8 : 0) + (hf & 0x2 ? 4 : 0), defDur: number | null = null, defFlags: number | null = null;
+    if (hf & 0x8) { if (o + 4 <= tfhd.length) defDur = tfhd.readUInt32BE(o); o += 4; }
+    if (hf & 0x10) o += 4;
+    if (hf & 0x20 && o + 4 <= tfhd.length) defFlags = tfhd.readUInt32BE(o);
+    const samples: { dur: number | null; flags: number | null }[] = [];
+    for (const [rt, trun] of boxes(traf)) {
+      if (rt !== "trun" || trun.length < 8) continue;
+      const rf = trun.readUInt32BE(0) & 0xffffff, n = trun.readUInt32BE(4);
+      let p = 8 + (rf & 0x1 ? 4 : 0), first: number | null = null;
+      if (rf & 0x4) { if (p + 4 > trun.length) break; first = trun.readUInt32BE(p); p += 4; }
+      const each = (rf & 0x100 ? 4 : 0) + (rf & 0x200 ? 4 : 0) + (rf & 0x400 ? 4 : 0) + (rf & 0x800 ? 4 : 0);
+      for (let k = 0; k < n; k++) {
+        // A run cut short: what was read is kept, its first sample at least when the flags say it.
+        if (p + each > trun.length) { if (!samples.length && first != null) samples.push({ dur: null, flags: first }); break; }
+        let dur = defDur, flags = defFlags;
+        if (rf & 0x100) { dur = trun.readUInt32BE(p); p += 4; }
+        if (rf & 0x200) p += 4;
+        if (rf & 0x400) { flags = trun.readUInt32BE(p); p += 4; }
+        if (rf & 0x800) p += 4;
+        if (k === 0 && first != null) flags = first;
+        samples.push({ dur, flags });
+      }
     }
-    return { at: tfdt[0] === 1 ? Number(tfdt.readBigUInt64BE(4)) : tfdt.readUInt32BE(4), key: flags == null || !(flags & 0x10000) };
+    const isKey = (f: number | null) => f == null || !(f & 0x10000);
+    // Later keyframes only where every length before them is known; without lengths, none are told.
+    const later: number[] = [];
+    let after = 0;
+    for (let k = 0; k < samples.length; k++) {
+      if (k && samples[k].flags != null && isKey(samples[k].flags)) later.push(after);
+      const dur = samples[k].dur;
+      if (dur == null) break;
+      after += dur;
+    }
+    return { at: tfdt[0] === 1 ? Number(tfdt.readBigUInt64BE(4)) : tfdt.readUInt32BE(4), key: isKey(samples[0]?.flags ?? defFlags), later };
   }
   return null;
 }
@@ -122,7 +152,9 @@ export function stampCollector(): { frame: (type: number, body: Buffer) => void;
         moof = null;
         if (!start || !track) throw new Error("a fragment has no video time");
         // A fragment that starts without a keyframe carries on the GOP before it.
-        if (start.key || !stamps.length) stamps.push(Math.round((start.at / track.timescale) * 1000));
+        const ms = (ticks: number) => Math.round((ticks / track!.timescale) * 1000);
+        if (start.key || !stamps.length) stamps.push(ms(start.at));
+        for (const d of start.later) stamps.push(ms(start.at + d));
       }
     },
   };
