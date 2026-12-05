@@ -1,7 +1,7 @@
 import Database from "better-sqlite3";
 import { cpSync, existsSync, mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { openDb, schema } from "@/server/db";
 import { backupDatabase, pruneBackups, verifyDatabaseFile } from "@/server/db/backup";
@@ -88,7 +88,7 @@ describe("backup and restore", () => {
     const b = await backupDatabase(f.db, backups, "manual");
     expect(statSync(b.file).mode & 0o777).toBe(0o600);
     expect(verifyDatabaseFile(b.file).schemaVersion).toBe(SHIPPED);
-    expect(readdirSync(backups).some((x) => x.endsWith(".partial"))).toBe(false);
+    expect(readdirSync(backups)).toEqual([basename(b.file)]); // one self-contained file: no .partial, -wal or -shm beside it
     f.db.delete(schema.users).run(); // disaster after the backup
     f.db.$client.close();
 
@@ -110,6 +110,33 @@ describe("backup and restore", () => {
     writeFileSync(bad, "this is not a database, just a copied fragment");
     await expect(restoreDatabase(bad, target)).rejects.toThrow();
     expect(existsSync(target)).toBe(false);
+  });
+  it("leaves no files beside a backup when it is checked later", async () => {
+    const dir = tmp(), f = makeFixture(openDb(join(dir, "v.sqlite")));
+    const b = await backupDatabase(f.db, join(dir, "b"), "manual");
+    verifyDatabaseFile(b.file);
+    expect(readdirSync(join(dir, "b"))).toEqual([basename(b.file)]);
+  });
+  it("checking an older backup still in WAL mode leaves nothing beside it", () => {
+    const dir = tmp(), file = join(dir, "unifeye-20200101T000000Z-manual.sqlite");
+    const d = new Database(file); d.pragma("journal_mode = WAL"); d.exec("create table t (x)"); d.close();
+    expect(readdirSync(dir)).toEqual([basename(file)]);
+    verifyDatabaseFile(file);
+    expect(readdirSync(dir)).toEqual([basename(file)]);
+  });
+  it("clears files left behind by earlier backups, but not one being written", () => {
+    const dir = tmp(), now = Date.now();
+    const left = ["unifeye-20200101T000000Z-manual.sqlite.partial-shm", "unifeye-20200101T000000Z-manual.sqlite.partial-wal", "unifeye-20200101T000000Z-daily.sqlite.partial", "unifeye-20200101T000000Z-manual.sqlite-shm", "unifeye-20200101T000000Z-manual.sqlite-wal"];
+    for (const n of [...left, "unifeye-20200101T000000Z-manual.sqlite", "notes.txt"]) writeFileSync(join(dir, n), n.endsWith("-shm") ? "x" : "");
+    expect(pruneBackups(dir, 14, now + 2 * 36e5).sort()).toEqual([...left].sort());
+    expect(readdirSync(dir).sort()).toEqual(["notes.txt", "unifeye-20200101T000000Z-manual.sqlite"]);
+    writeFileSync(join(dir, "unifeye-20200102T000000Z-daily.sqlite.partial"), "");
+    expect(pruneBackups(dir, 14, now)).toEqual([]); // could still be in progress
+  });
+  it("keeps a backup's -wal that holds data", () => {
+    const dir = tmp();
+    writeFileSync(join(dir, "unifeye-20200101T000000Z-manual.sqlite-wal"), "data");
+    expect(pruneBackups(dir, 14, Date.now() + 2 * 36e5)).toEqual([]);
   });
   it("prunes only daily backups past retention", () => {
     const dir = tmp();

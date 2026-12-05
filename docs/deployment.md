@@ -286,7 +286,9 @@ relay, last backup). Neither exposes configuration or secrets.
 
 - A consistent backup is written to `/data/backups` once a day after `BACKUP_HOUR_UTC`, using
   SQLite's online backup API, verified with `integrity_check`, written under a temporary name and
-  renamed, mode 0600. Daily backups older than the retention period are removed.
+  renamed, mode 0600. Each backup is one self-contained file (no `-wal` or `-shm` beside it). Daily
+  backups older than the retention period are removed, along with any unfinished copies or leftover
+  `-wal`/`-shm` files that earlier versions left in the folder.
 - A backup is also taken automatically before any migration of an existing database.
 - Manual: `docker compose exec app node cli.mjs backup`
 - `docker compose exec app node cli.mjs users` lists everyone who has signed in, with their issuer
