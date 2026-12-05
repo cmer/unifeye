@@ -48,7 +48,7 @@ export const PLACEMENT: PlacementSettings = {
   jumpRatio: 5,
   clock: { overflow: 20, emptySegment: 5, offJump: 1, gapSec: 8, anchorWeight: 2, anchorSlackSec: 3 },
   holes: { open: 1, close: 0.5, split: 0.2, weak: 0.5, scaleMs: 30_000 },
-  lag: { minSec: -1, maxSec: 36, stepSec: 0.2, absent: 0.7, breakCost: 0.3, stallSec: 5, grow: 0.27, drift: 0.01, shrink: 0.01, resetFromSec: 27, pauseSec: 20, resetToSec: 3, reset: 0.1, join: 0.6, stepBackSec: 5 },
+  lag: { minSec: -1, maxSec: 36, stepSec: 0.2, absent: 0.65, told: 0.6, onTimeSec: 1.4, clear: 0.75, lean: 0.001, breakCost: 0.3, stallSec: 5, grow: 0.27, drift: 0.01, shrink: 0.01, resetFromSec: 27, pauseSec: 20, resetToSec: 3, reset: 0.1, join: 0.6, stepBackSec: 5 },
 };
 
 /**

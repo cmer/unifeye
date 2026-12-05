@@ -192,6 +192,22 @@ gateway) is pinned separately in
   empty high-stamp answer is the truth where channel 0 holds only the low pictures (two such
   windows in the prod log); those are no longer counted as failures. Not yet checked in a browser
   or in production.
+- High-resolution footage drawn into holes of the low channel (2026-12-04, same recorder,
+  read-only). A report of playback that "cuts" came from a window where a 28 s high run, stamped
+  exactly, was split in three and partly shown up to 30 s early. Replaying the production inputs
+  gave the same order every time, and pictures half a grey level apart gave the right one: in still
+  scenes the search was deciding on noise, because a hole scored more than the right frame.
+  `windows.mts` had hidden this by handing the placement every picture of a dataset. With only the
+  product's pictures, the old code showed 124 s of 1522 s out of order on `d0` to `d14` and 70 s of
+  1112 s on `d15` to `d18` (captured after the recorder's packet loss was fixed). Now: 99 s, and 0 s
+  of 1511 s on `d15` to `d20`. On `d0` to `d14` more is never shown (119 s, was 66 s): a recorder
+  that stamps late is placed less boldly where nothing moves. The real `fetchRecorded`, run from the
+  app container on 150 recent minutes of the recorder (the 145 it could place by stamps), put no
+  high GOP more than 2 s from its stamp; the recorder stamps on time now, so more would be a
+  misplacement. Two independent reviews of the code found the same cause. One also found that
+  playback went back to the moment clicked, replaying up to 10 s, when the high-resolution order
+  arrived after a seek; it now plays on (`tests/player.test.ts`). Not yet checked in a browser or
+  deployed. Where neither channel recorded, time is still missing.
 - Why the recorder has the holes (2026-11-20, same UNVR G2 Pro, Protect 7.3.74, read-only over
   SSH). Its disks were 10 to 20% busy and wrote about 7 MB/s. Its network card's receive buffer
   overflowed about 770 times a second during the day (`ethtool -S eth0`: `mmc_rx_fifo_overflow`,

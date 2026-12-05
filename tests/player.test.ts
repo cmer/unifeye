@@ -189,7 +189,17 @@ describe("recorded playback across frames", () => {
     expect(stepPlayback(r.s, { ...A, key: `${ws}:2` }, el(), el(), at(ws + 10_000), playing)!.s).toMatchObject({ key: `${ws}:2`, seek: true, cur: { i: 2 } });
   });
 
-  it("starts again from the moment asked for when the high file's order arrives within 10 seconds of a seek", () => {
+  it("plays on when the high file's order arrives soon after a seek to a moment the base has shown", () => {
+    const base = el({ currentTime: 0 });
+    let r = stepPlayback(null, early, base, null, at(ws + 12_000), playing)!;
+    // Four seconds on, the full order arrives: no going back to 12 s.
+    base.currentTime = 16;
+    r = stepPlayback(r.s, A, base, el(), at(ws + 12_000, ws + 16_000), playing)!;
+    expect(r.s.pending).toBe(false);
+    expect(base.currentTime).toBe(16);
+  });
+
+  it("starts again from a moment only the high file has when the high file's order arrives within 10 seconds of a seek", () => {
     const base = el({ currentTime: 0 });
     let r = stepPlayback(null, early, base, null, at(ws + 25_000), playing)!;
     expect(r.s).toMatchObject({ pending: true, cur: { i: 1 } });

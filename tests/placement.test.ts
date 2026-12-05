@@ -382,6 +382,53 @@ describe("placing with the recorder's times", () => {
     });
   });
 
+  describe("where little moves", () => {
+    // Two holes in the low channel, and one high run right after the second. Its stamps are exact.
+    const LOW: [number, number][] = [[A - 36_000, 34], [A + 6000, 16], [A + 31_000, 65]];
+    const HIGH: [number, number][] = [[A - 22_000, 1], [A + 29_000, 14]];
+    /** Nothing moves until `from`; then one small thing does. */
+    const stirs = (from: number): Scene => (s, ch) => {
+      const px = still(s, ch), x = Math.floor((s - from) * 0.25) % (W - 5);
+      if (s >= from) for (let r = 10; r < 14; r++) for (let c = x; c < x + 4; c++) px[r * W + c] = 250;
+      return px;
+    };
+    it.each([["nothing moves", Infinity], ["something moves near the end", 47], ["something moves all along", -40]])("leaves a high run at its stamps instead of drawing it into holes: %s", (_, from) => {
+      const scene = stirs(from), wide = channel("lo", scene, LOW, 1), hi = channel("hi", scene, HIGH, 2);
+      const base = channel("lo", scene, [[A - 3000, 1], [A + 6000, 16], [A + 31_000, 29]], 1);
+      const { entries, trace } = placeStretch(WINDOW, { ...stamped(base), context: { gops: wide.gops, stamps: wide.truth, frames: wide.frames() } }, highWith(hi, hi.truth));
+      expect(worstOff(trace.high!.times, hi, range(1, 15))).toBeLessThanOrEqual(1000);
+      expect(entries.filter((e) => e.kind === "insert").every((e) => e.at >= A + 28_000)).toBe(true);
+      expect(worstStepBack(shown(entries, base, hi))).toBeLessThanOrEqual(1);
+    });
+  });
+
+  it("keeps to the stamps when an earlier moment looks only a little more like the high run", () => {
+    // 20-34 s looks like 33-47 s, and the low channel shows the real moment less clearly.
+    const room = busy((s) => (s >= 20 && s < 33 ? s + 13 : s));
+    const scene: Scene = (s, ch) => {
+      const px = room(s, ch);
+      if (ch === "hi" || s < 33 || s >= 47) return px;
+      const grain = noise(Math.round(s * 1000) + 7);
+      return px.map((v, i) => Math.max(0, Math.min(255, v + grain[i] * 0.4)));
+    };
+    const lo = channel("lo", scene, [[A - 1000, 61]], 1), hi = channel("hi", scene, [[A - 40_000, 1], [A + 33_000, 13]], 2);
+    const { entries, trace } = placeStretch(WINDOW, stamped(lo), highWith(hi, hi.truth));
+    expect(worstOff(trace.high!.times, hi, range(1, 14))).toBeLessThanOrEqual(1000);
+    expect(worstStepBack(shown(entries, lo, hi))).toBeLessThanOrEqual(1);
+  });
+
+  it("recognises what moved in a high file of only two GOPs", () => {
+    // Something dark crosses a bright, still room; the high file has its lead and that one moment.
+    const scene: Scene = (s, ch) => {
+      const px = still(s, ch), x = Math.floor(s - 20);
+      if (s >= 20 && s < 40) for (let r = 8; r < 16; r++) for (let c = x; c < x + 5; c++) px[r * W + c] = 0;
+      return px;
+    };
+    const lo = channel("lo", scene, [[A - 1000, 61]], 1), hi = channel("hi", scene, [[A - 40_000, 1], [A + 30_000, 1]], 2);
+    const { trace } = placeStretch(WINDOW, stamped(lo), highWith(hi, hi.truth));
+    expect(trace.high!.similar(1, 31)).toBeGreaterThan(0.6);
+  });
+
   it("uses stamps only when there is one for each GOP, in order", () => {
     const gops = channel("lo", busy(), [[A, 4]], 1).gops;
     expect(stampsFit(gops, [A, A + 1000, A + 2000, A + 3000])).toBe(true);
