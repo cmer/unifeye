@@ -1,5 +1,15 @@
 # CHANGELOG
 
+## 1.6.0 - 2026-12-04
+
+### Added
+- When the timeline is zoomed in, you can slide it to see earlier or later times without changing what's playing: swipe sideways, use Shift with the mouse wheel, drag the row of times, or use the arrows at its ends. Tap the time at the edge to come back to where you're watching.
+- You can slide the timeline back into earlier days, as far as your oldest recording, without picking a date. Midnight on the timeline now shows the day, such as "Yesterday" or "Wed, Dec 2".
+- Press ⌘K (Ctrl+K on Windows and Linux) or click Go to… to jump to any camera or view by typing part of its name. Add a date or time, like “front door yesterday 3pm”, “dec 3 9am” or “2h ago”, to open the recording at that moment. The cameras and views you opened last are listed first.
+
+### Fixed
+- Backups no longer leave two extra files beside each copy in the backups folder. Ones already there are cleared with the next daily backup.
+
 ## 1.5.4 - 2026-12-04
 
 ### Fixed
