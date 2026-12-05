@@ -1,5 +1,10 @@
 # CHANGELOG
 
+## 1.5.4 - 2026-12-04
+
+### Fixed
+- A few minutes of recordings that could still play out of order now play in order.
+
 ## 1.5.3 - 2026-12-04
 
 ### Fixed
