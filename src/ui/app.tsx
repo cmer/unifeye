@@ -1,5 +1,5 @@
 "use client";
-import { Activity as ActivityIcon, Bell, Camera as CameraIcon, KeyRound, LayoutGrid, ListChecks, LogOut, Moon, PanelLeft, ShieldCheck, Star, Sun, Eye, WifiOff } from "lucide-react";
+import { Activity as ActivityIcon, Bell, Camera as CameraIcon, KeyRound, LayoutGrid, ListChecks, LogOut, Moon, PanelLeft, Search, ShieldCheck, Star, Sun, Eye, WifiOff } from "lucide-react";
 import { useTheme } from "next-themes";
 import { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
@@ -12,14 +12,16 @@ import { Label } from "@/components/ui/label";
 import { Sidebar, SidebarContent, SidebarFooter, SidebarGroup, SidebarGroupContent, SidebarGroupLabel, SidebarHeader, SidebarInset, SidebarMenu, SidebarMenuBadge, SidebarMenuButton, SidebarMenuItem, SidebarProvider, useSidebar } from "@/components/ui/sidebar";
 import { Activity } from "./activity";
 import { Admin } from "./admin";
+import { CommandPalette, openPalette, shortcutLabel } from "./command-palette";
 import { api, ApiError, setCsrf, setPreviewToken, zoneFor, type Me } from "./api";
 import { DiagnosticsDialog } from "./diagnostics-dialog";
+import { placeKey, rememberPlace } from "./recent";
 import { ManageViews } from "./manage-views";
 import { Player } from "./player";
 import { Wall } from "./wall";
 
 interface Loc { path: string; query: URLSearchParams }
-interface Ctx { me: Me; reload: () => Promise<void>; loc: Loc; nav: (to: string, replace?: boolean) => void; tz: string; setPref: (key: string, value: unknown) => void }
+interface Ctx { me: Me; reload: () => Promise<void>; loc: Loc; nav: (to: string, replace?: boolean) => void; /** Like `nav`, but starts the page afresh, so a camera or wall already on screen picks up a new `t` or `at`. */ jump: (to: string) => void; tz: string; setPref: (key: string, value: unknown) => void }
 const AppCtx = createContext<Ctx | null>(null);
 export const useApp = () => useContext(AppCtx)!;
 const NONE: ReadonlySet<string> = new Set();
@@ -47,6 +49,7 @@ export function App() {
   const [loc, setLoc] = useState<Loc | null>(null);
   const [open, setOpen] = useState(false);
   const [prefs, setPrefs] = useState<Record<string, unknown>>({});
+  const [epoch, setEpoch] = useState(0);
 
   const reload = useCallback(async () => {
     const m = await api<Me>("/me");
@@ -55,6 +58,7 @@ export function App() {
     setPrefs((p) => ({ ...m.preferences, ...p }));
   }, []);
   const nav = useCallback((to: string, replace = false) => { history[replace ? "replaceState" : "pushState"](null, "", to); setLoc(here()); }, []);
+  const jump = useCallback((to: string) => { nav(to); setEpoch((n) => n + 1); }, [nav]);
   useEffect(() => {
     // Browser-only values (address, saved sidebar state) are read once after hydration.
     /* eslint-disable react-hooks/set-state-in-effect */
@@ -71,19 +75,21 @@ export function App() {
   // eslint-disable-next-line react-hooks/set-state-in-effect -- a one-off redirect to the landing view
   useEffect(() => { if (me && loc?.path === "/" && me.landing.viewId && !loc.query.has("all")) nav(`/view/${me.landing.viewId}`, true); }, [me, loc, nav]);
 
+  // Recent cameras and views for the command palette. Not during a preview: the cameras are the subject's.
+  useEffect(() => { const k = me && loc && !me.preview ? placeKey(loc.path, loc.query, me.landing.viewId) : null; if (k) rememberPlace(me!.user.id, k); }, [me, loc]);
   const setPref = useCallback((key: string, value: unknown) => {
     setPrefs((p) => ({ ...p, [key]: value }));
     if (!me?.preview) api("/preferences", { method: "PUT", body: { key, value } }).catch(() => {}); // a preview never writes the subject's preferences
   }, [me?.preview]);
-  const ctx = useMemo(() => (me && loc ? { me: { ...me, preferences: prefs }, reload, loc, nav, setPref, tz: zoneFor(prefs.tz, me.recorderTimeZone) } : null), [me, loc, prefs, reload, nav, setPref]);
+  const ctx = useMemo(() => (me && loc ? { me: { ...me, preferences: prefs }, reload, loc, nav, jump, setPref, tz: zoneFor(prefs.tz, me.recorderTimeZone) } : null), [me, loc, prefs, reload, nav, jump, setPref]);
   if (!ctx) return <div className="grid h-full place-items-center text-sm text-muted-foreground">Loading…</div>;
 
   const { path } = ctx.loc, seg = path.split("/").filter(Boolean);
-  const page = seg[0] === "camera" && seg[1] ? <Player key={seg[1]} cameraId={seg[1]} />
+  const page = seg[0] === "camera" && seg[1] ? <Player key={`${seg[1]}:${epoch}`} cameraId={seg[1]} />
     : seg[0] === "activity" ? <Activity />
     : seg[0] === "views" ? <ManageViews />
     : seg[0] === "admin" && ctx.me.isAdmin ? <Admin />
-    : <Wall key={seg[1] ?? "all"} viewId={seg[0] === "view" ? seg[1] : undefined} />;
+    : <Wall key={`${seg[1] ?? "all"}:${epoch}`} viewId={seg[0] === "view" ? seg[1] : undefined} />;
   return (
     <AppCtx.Provider value={ctx}>
       <SidebarProvider open={open} onOpenChange={(o) => { setOpen(o); localStorage.setItem("unifeye.sidebar", o ? "1" : "0"); }}>
@@ -103,6 +109,7 @@ export function App() {
           )}
           <div className="relative flex min-h-0 flex-1 flex-col">{page}</div>
         </SidebarInset>
+        <CommandPalette />
       </SidebarProvider>
     </AppCtx.Provider>
   );
@@ -125,6 +132,10 @@ function AppSidebar() {
           <span className="font-semibold">Unifeye</span>
           {me.mode === "mock" && <span className="ml-auto rounded-full border px-2 py-0.5 text-xs text-muted-foreground" title="Cameras, recordings and activity are simulated">Demo cameras</span>}
         </div>
+        <button type="button" onClick={() => { if (isMobile) setOpenMobile(false); openPalette(); }} className="flex h-8 items-center gap-2 rounded-md border border-sidebar-border bg-background px-2 text-sm text-muted-foreground outline-none hover:bg-sidebar-accent focus-visible:ring-2 focus-visible:ring-sidebar-ring dark:bg-input/30">
+          <Search className="size-4 shrink-0" /><span className="flex-1 text-left">Go to…</span>
+          {!isMobile && <kbd className="rounded border bg-muted px-1 font-sans text-[11px]">{shortcutLabel()}</kbd>}
+        </button>
       </SidebarHeader>
       <SidebarContent>
         <SidebarGroup>
