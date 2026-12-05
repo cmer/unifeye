@@ -12,7 +12,8 @@ const OPEN = "unifeye:palette";
 /** Opens the palette from a button. The keyboard shortcut is ⌘K or Ctrl+K. */
 export const openPalette = () => dispatchEvent(new Event(OPEN));
 export const isMac = () => typeof navigator !== "undefined" && /mac|iphone|ipad/i.test(navigator.platform || navigator.userAgent);
-export const shortcutLabel = () => (isMac() ? "⌘K" : "Ctrl K");
+/** How a shortcut reads on this computer: "⌘K" on a Mac, "Ctrl K" elsewhere. */
+export const shortcutLabel = (key = "K") => (isMac() ? `⌘${key}` : `Ctrl ${key}`);
 
 interface Entry { key: string; name: string; to: string; icon: React.ReactNode; hint?: string; dim?: boolean }
 const NONE: string[] = [], MAX = 1e9;
