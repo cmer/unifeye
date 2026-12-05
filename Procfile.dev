@@ -1,0 +1,3 @@
+idp: pnpm dev:idp
+web: pnpm exec next dev -p 3000
+mediamtx: MTX_AUTHHTTPADDRESS="http://127.0.0.1:3001/mediamtx-auth?secret=dev-hook" MTX_WEBRTCADDITIONALHOSTS=127.0.0.1 mediamtx docker/mediamtx.yml
