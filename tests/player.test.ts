@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { Entry } from "@/server/media/timeline";
 import { canHandOver, carryOnAt, cursorAt, cursorAtBase, handOver, positionAt, seekTo, shouldArm, skipped, stepEntries, stepPlayback, windowHoles, windowStart, type MediaPort, type Shown } from "@/ui/recorded-playback";
-import { cutHoles, DAY, fmtAgo, fmtSkipped, MIN_SPAN, nearestEvent, nextZoomStop, tickTimes, timelineBounds, UNZOOMED, wheelZoom, zoomedView, zoomTimeline } from "@/ui/timeline";
+import { cutHoles, DAY, fmtAgo, fmtSkipped, followPlayhead, MIN_SPAN, nearestEvent, nextZoomStop, panTimeline, playheadSide, tickTimes, timelineBounds, UNZOOMED, wheelPan, wheelZoom, zoomedView, zoomTimeline } from "@/ui/timeline";
 import { dragTrim, MIN_CLIP, nearestEnd, panTrim, startTrim, TRIM_SPAN, typeTrim, viewFor, zoomTrim, type Trim } from "@/ui/trim";
 
 /** A <video> element as far as playback can see one. Moving it is instant. */
@@ -482,5 +482,54 @@ describe("zooming the timeline", () => {
     expect(zoomedView(z, 5.5 * H, lo, hi, false)).toEqual([5 * H, 6 * H]);
     expect(zoomedView(z, 8 * H, lo, hi, false)).toEqual([7.5 * H, 8.5 * H]);
     expect(zoomedView(z, hi, lo, hi, true)).toEqual([hi - H, hi]);
+  });
+});
+
+describe("sliding the timeline", () => {
+  const ev = (deltaY: number, o: { deltaX?: number; deltaMode?: number; ctrlKey?: boolean; shiftKey?: boolean } = {}) => ({ deltaY, deltaX: o.deltaX ?? 0, deltaMode: o.deltaMode ?? 0, ctrlKey: o.ctrlKey ?? false, shiftKey: o.shiftKey ?? false });
+  const H = 3600_000, lo = 0, hi = DAY;
+
+  it("slides on a sideways swipe or Shift with the wheel, and zooms otherwise", () => {
+    expect(wheelPan(ev(2, { deltaX: 40 }))).toBe(40);
+    expect(wheelPan(ev(-3, { deltaMode: 1, shiftKey: true }))).toBe(-48);
+    expect(wheelZoom(ev(-3, { shiftKey: true }))).toBeNull();
+    expect(wheelPan(ev(-30))).toBeNull();
+    expect(wheelPan(ev(-30, { deltaX: 50, ctrlKey: true }))).toBeNull();
+  });
+
+  it("moves away from the playhead and stays there, stopping at the edges", () => {
+    const z = { span: H, start: 5 * H };
+    const moved = panTimeline(z, -2 * H, 5.5 * H, lo, hi, false);
+    expect(moved).toEqual({ span: H, start: 3 * H, free: true });
+    expect(zoomedView(moved, 5.5 * H, lo, hi, false)).toEqual([3 * H, 4 * H]);
+    expect(zoomedView(moved, 9 * H, lo, hi, false)).toEqual([3 * H, 4 * H]);
+    expect(panTimeline(z, -99 * H, 5.5 * H, lo, hi, false).start).toBe(lo);
+    expect(panTimeline(z, 99 * H, 5.5 * H, lo, hi, false).start).toBe(hi - H);
+    expect(panTimeline(UNZOOMED, H, 5.5 * H, lo, hi, false)).toBe(UNZOOMED);
+  });
+
+  it("keeps a slid view in place when the rolling day moves on", () => {
+    const moved = { span: H, start: 1000, free: true };
+    expect(zoomedView(moved, 20 * H, 5000, hi + 5000, true)).toEqual([5000, 5000 + H]);
+  });
+
+  it("zooms a slid view around its middle, not back to the playhead", () => {
+    const moved = { span: 2 * H, start: 2 * H, free: true };
+    const z = zoomTimeline(moved, 0.5, undefined, 20 * H, lo, hi, false);
+    expect(z).toEqual({ span: H, start: 2.5 * H, free: true });
+    expect(zoomTimeline(moved, 0.5, 0, 20 * H, lo, hi, false).start).toBe(2 * H);
+  });
+
+  it("hands the view back to the playhead", () => {
+    const moved = { span: H, start: 2 * H, free: true };
+    expect(zoomedView(followPlayhead(moved), 10 * H, lo, hi, false)).toEqual([9.5 * H, 10.5 * H]);
+    expect(zoomedView(followPlayhead(moved, 2 * H), 2.5 * H, lo, hi, false)).toEqual([2 * H, 3 * H]);
+    expect(followPlayhead(UNZOOMED)).toBe(UNZOOMED);
+  });
+
+  it("tells which side the playhead is on", () => {
+    expect(playheadSide(1, 2, 3)).toBe(-1);
+    expect(playheadSide(2.5, 2, 3)).toBe(0);
+    expect(playheadSide(4, 2, 3)).toBe(1);
   });
 });

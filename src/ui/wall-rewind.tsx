@@ -1,12 +1,13 @@
 "use client";
-import { Pause, Play, RotateCcw, RotateCw, ZoomIn, ZoomOut } from "lucide-react";
+import { ChevronLeft, ChevronRight, Pause, Play, RotateCcw, RotateCw, ZoomIn, ZoomOut } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { api, dayBounds, EVENT_COLOR, EVENT_LABEL, fmtShort, fmtTime, type ActivityEvent } from "./api";
 import { windowStart } from "./recorded-playback";
 import { WindowWarmer } from "./scrub-still";
 import { useWarmTiles, warmTiles, warmWindows } from "./wall-warm";
-import { DAY, DOT_REACH_PX, fmtAgo, MIN_SPAN, nearestEvent, nextZoomStop, tickTimes, UNZOOMED, wheelZoom, zoomedView, zoomTimeline, type Zoom } from "./timeline";
+import { DAY, DOT_REACH_PX, fmtAgo, followPlayhead, MIN_SPAN, nearestEvent, nextZoomStop, panTimeline, playheadSide, tickTimes, UNZOOMED, wheelPan, wheelZoom, zoomedView, zoomTimeline, type Zoom } from "./timeline";
+import { labelDrag } from "./timeline-drag";
 
 type Range = [number, number];
 /** Spacing between timeline labels: the first that gives at most six across. */
@@ -194,7 +195,7 @@ export function RewindBar({ rw, tz, prerollMs, dock, tools }: { rw: RewindState;
   const { clock, t, pt, live, dragging, scrub } = rw;
   /** How far the timeline is zoomed in, and where (see `zoomedView`). */
   const [zoom, setZoom] = useState<Zoom>(UNZOOMED);
-  const tl = useRef<HTMLDivElement>(null);
+  const tl = useRef<HTMLDivElement>(null), strip = useRef<HTMLDivElement>(null);
   /** The event dot under the mouse, which clicking jumps to. */
   const [hoverDot, setHoverDot] = useState<ActivityEvent | null>(null);
   /** Pressed on an event dot: where the press began, so a little wobble before letting go still lands on the event. */
@@ -205,28 +206,39 @@ export function RewindBar({ rw, tz, prerollMs, dock, tools }: { rw: RewindState;
     const [a0, b0] = zoomedView(z, t, lo, hi, live), to = nextZoomStop(b0 - a0, d, DAY);
     return zoomTimeline(z, to / (b0 - a0), undefined, t, lo, hi, live);
   });
-  // The wheel or a pinch zooms the timeline smoothly around the pointer. A native listener, so the page doesn't scroll or zoom.
+  /** Slides the zoomed timeline by `frac` of its width (positive is later). */
+  const panBy = (frac: number) => setZoom((z) => { const [a0, b0] = zoomedView(z, t, lo, hi, live); return panTimeline(z, frac * (b0 - a0), t, lo, hi, live); });
+  // The wheel or a pinch zooms the timeline smoothly around the pointer; a sideways swipe, or Shift with the
+  // wheel, slides it. A native listener, so the page doesn't scroll or zoom.
   useEffect(() => {
-    const el = tl.current;
+    const el = strip.current;
     if (!el) return;
     const wheel = (e: WheelEvent) => {
       e.preventDefault();
       const r = el.getBoundingClientRect(), factor = wheelZoom(e);
       if (factor !== null) setZoom((z) => zoomTimeline(z, factor, Math.min(Math.max((e.clientX - r.left) / r.width, 0), 1), t, lo, hi, live));
+      else { const px = wheelPan(e); if (px) panBy(px / r.width); }
     };
     el.addEventListener("wheel", wheel, { passive: false });
     return () => el.removeEventListener("wheel", wheel);
   });
   // Zoomed in, the timeline shows a stretch around the playhead (see `zoomedView`).
   const [a, b] = zoomedView(zoom, t, lo, hi, live);
-  if (b - a < hi - lo && a !== zoom.start) setZoom({ span: b - a, start: a });
+  if (b - a < hi - lo && a !== zoom.start) setZoom({ ...zoom, span: b - a, start: a });
+  const zoomed = b - a < hi - lo;
   const step = TICKS.find((s) => (b - a) / s <= 6) ?? TICKS[TICKS.length - 1];
   const toNow = b >= clock - 2000, today = dayBounds(clock, tz)[0];
-  const ticks = tickTimes(a, b, step, tz).filter((m) => !toNow || (b - m) / (b - a) > 0.08);
+  // Moved away from the playhead, a chip at that edge leads back to it. Arrows slide the view while there's more on either side.
+  const more: [boolean, boolean] = [a > lo + 1, !toNow && b < hi - 1];
+  const ticks = tickTimes(a, b, step, tz).filter((m) => (!toNow || (b - m) / (b - a) > 0.08) && !(more[0] && (m - a) / (b - a) < 0.06) && !(more[1] && (b - m) / (b - a) < 0.06));
   const pct = (ms: number) => `${Math.min(100, Math.max(0, ((ms - a) / (b - a)) * 100))}%`;
   const at = (el: HTMLElement, x: number) => { const r = el.getBoundingClientRect(); return a + Math.min(1, Math.max(0, (x - r.left) / r.width)) * (b - a); };
   const toLive = dragging && (scrub?.ms ?? 0) >= clock - 5000, showLive = dragging ? toLive : live;
   const ago = showLive ? null : fmtAgo(clock - pt);
+  const side = playheadSide(showLive ? clock : pt, a, b + 2000 * +showLive);
+  /** Letting go on the timeline puts the playhead inside the view, which then follows it again. */
+  const endScrub = () => { if (dragging) setZoom((z) => followPlayhead(z, a)); rw.endScrub(); };
+  const labels = labelDrag((fr) => { if (zoomed) panBy(fr); }, (el, x) => { const ms = at(el, x); setZoom((z) => followPlayhead(z, a)); rw.seek(ms); });
   const ghost = "text-foreground";
   const f = (pt - a) / (b - a);
   const shown = rw.events.filter((e) => e.startMs > a && e.startMs < b);
@@ -235,6 +247,7 @@ export function RewindBar({ rw, tz, prerollMs, dock, tools }: { rw: RewindState;
 
   return (
     <div className="absolute inset-x-3 bottom-3 z-20 rounded-xl border bg-background/90 px-3 pt-2 pb-1.5 shadow-lg backdrop-blur-md">
+      <div ref={strip}>
       <div ref={tl} className="relative h-8 cursor-pointer touch-none select-none before:absolute before:inset-x-0 before:-top-3 before:-bottom-4 before:content-['']" role="slider" aria-label="Timeline" aria-valuemin={a} aria-valuemax={b} aria-valuenow={Math.round(pt)} aria-valuetext={fmtTime(pt, tz)} tabIndex={0}
         onPointerDown={(e) => {
           e.currentTarget.setPointerCapture(e.pointerId); setHoverDot(null);
@@ -249,19 +262,27 @@ export function RewindBar({ rw, tz, prerollMs, dock, tools }: { rw: RewindState;
           } else if (e.pointerType === "mouse" && !dragging) setHoverDot(dotAt(e.currentTarget, e.clientX, false) ?? null);
         }}
         onPointerLeave={() => setHoverDot(null)}
-        onPointerUp={rw.endScrub} onPointerCancel={rw.endScrub}
+        onPointerUp={endScrub} onPointerCancel={endScrub}
         onKeyDown={(e) => { if (e.key === "ArrowLeft") rw.seek(t - 10_000); else if (e.key === "ArrowRight") rw.seek(t + 10_000); else return; e.preventDefault(); }}>
         <div className="absolute inset-x-0 bottom-2 h-[5px] overflow-hidden rounded-full bg-foreground/15" title={rw.exact ? undefined : "Some gaps in the recording may not be shown"}>
           {rw.union.map(([s, e], i) => e > a && s < b ? <i key={i} className={`absolute inset-y-0 ${rw.exact ? "bg-foreground/70" : "bg-foreground/45"}`} style={{ left: pct(s), right: `calc(100% - ${pct(e)})` }} /> : null)}
         </div>
         {shown.map((e) => <i key={e.id} className={`pointer-events-none absolute bottom-[17px] size-1.5 -translate-x-1/2 rounded-full transition-transform ${hoverDot?.id === e.id ? "z-10 scale-[2] shadow-[0_0_0_1.5px_var(--background)]" : ""}`} style={{ left: pct(e.startMs), background: EVENT_COLOR[e.type] ?? "#a3a3a3" }} />)}
         {hoverDot && !dragging && <span className={`pointer-events-none absolute bottom-8 rounded-md border bg-popover px-2 py-0.5 text-xs whitespace-nowrap text-popover-foreground tabular-nums shadow ${hf < 0.06 ? "" : hf > 0.94 ? "-translate-x-full" : "-translate-x-1/2"}`} style={{ left: pct(hoverDot.startMs) }}><span className="font-semibold">{EVENT_LABEL[hoverDot.type] ?? hoverDot.type}</span> · {hoverDot.cameraName} · {fmtTime(hoverDot.startMs, tz)}</span>}
-        <i className={`pointer-events-none absolute bottom-[3px] size-[15px] -translate-x-1/2 rounded-full ${showLive ? "live-dot bg-red-500" : "bg-foreground shadow-[0_0_0_4px_color-mix(in_oklab,var(--foreground)_25%,transparent)]"}`} style={{ left: pct(pt) }} />
+        {side === 0 && <i className={`pointer-events-none absolute bottom-[3px] size-[15px] -translate-x-1/2 rounded-full ${showLive ? "live-dot bg-red-500" : "bg-foreground shadow-[0_0_0_4px_color-mix(in_oklab,var(--foreground)_25%,transparent)]"}`} style={{ left: pct(pt) }} />}
+        {side !== 0 && <button type="button" title="Back to where you're watching" className={`absolute bottom-0 flex h-[21px] cursor-pointer items-center gap-0.5 rounded-full px-1.5 text-[11px] font-semibold whitespace-nowrap tabular-nums shadow ${side < 0 ? "left-0" : "right-0"} ${showLive ? "bg-red-500 text-white hover:bg-red-400" : "bg-foreground text-background hover:bg-foreground/85"}`}
+          onPointerDown={(e) => e.stopPropagation()} onClick={() => setZoom((z) => followPlayhead(z))}>
+          {side < 0 && <ChevronLeft className="size-3" />}{showLive ? "Live" : fmtTime(pt, tz)}{side > 0 && <ChevronRight className="size-3" />}
+        </button>}
         {dragging && <span className={`pointer-events-none absolute bottom-8 rounded-md bg-foreground px-2 py-0.5 text-sm font-semibold whitespace-nowrap text-background tabular-nums shadow ${f < 0.06 ? "" : f > 0.94 ? "-translate-x-full" : "-translate-x-1/2"}`} style={{ left: pct(pt) }}>{toLive ? "Live" : fmtTime(pt, tz)}</span>}
       </div>
-      <div className="pointer-events-none relative h-4 text-[11px] text-muted-foreground">{ticks.map((m) => { const g = (m - a) / (b - a); return <span key={m} className={`absolute top-0 whitespace-nowrap ${g < 0.04 ? "" : g > 0.96 ? "-translate-x-full" : "-translate-x-1/2"} ${m === today ? "font-semibold text-foreground" : ""}`} style={{ left: pct(m) }}>{m === today ? "Today" : fmtShort(m, tz)}</span>; })}
+      <div className={`relative h-4 touch-none text-[11px] text-muted-foreground select-none ${zoomed ? "cursor-grab active:cursor-grabbing" : "cursor-pointer"}`} {...labels}>{ticks.map((m) => { const g = (m - a) / (b - a); return <span key={m} className={`absolute top-0 whitespace-nowrap ${g < 0.04 ? "" : g > 0.96 ? "-translate-x-full" : "-translate-x-1/2"} ${m === today ? "font-semibold text-foreground" : ""}`} style={{ left: pct(m) }}>{m === today ? "Today" : fmtShort(m, tz)}</span>; })}
         {toNow && (live ? <span className="absolute top-0 right-0 font-semibold text-red-500">Now</span>
-          : <button type="button" className="pointer-events-auto absolute -top-1 -right-2 cursor-pointer rounded px-2 py-1 font-semibold text-red-500 hover:text-red-400" onClick={rw.close}>Now</button>)}</div>
+          : <button type="button" className="pointer-events-auto absolute -top-1 -right-2 cursor-pointer rounded px-2 py-1 font-semibold text-red-500 hover:text-red-400" onClick={rw.close}>Now</button>)}
+        {more[0] && <button type="button" aria-label="Earlier" title="Earlier" className="absolute -top-1 -left-1.5 cursor-pointer rounded p-1 hover:bg-accent hover:text-foreground" onClick={() => panBy(-0.8)}><ChevronLeft className="size-3.5" /></button>}
+        {more[1] && <button type="button" aria-label="Later" title="Later" className="absolute -top-1 -right-1.5 cursor-pointer rounded p-1 hover:bg-accent hover:text-foreground" onClick={() => panBy(0.8)}><ChevronRight className="size-3.5" /></button>}
+      </div>
+      </div>
       <div className="mt-1 flex items-center gap-0.5 overflow-x-auto">
         {dock}
         <Button variant="ghost" size="icon" className={ghost} aria-label="Back 10 seconds" onClick={() => rw.seek(t - 10_000)}><RotateCcw /></Button>

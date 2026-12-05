@@ -69,10 +69,20 @@ export const fmtSpan = (ms: number) => { const m = Math.round(ms / 60_000); retu
  * below 1 narrows it. Proportional to the scroll, so a trackpad zooms smoothly and a mouse wheel a little
  * per notch. Null for a sideways scroll.
  */
-export function wheelZoom(e: Pick<WheelEvent, "deltaX" | "deltaY" | "deltaMode" | "ctrlKey">): number | null {
+export function wheelZoom(e: Pick<WheelEvent, "deltaX" | "deltaY" | "deltaMode" | "ctrlKey"> & { shiftKey?: boolean }): number | null {
   const px = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? 400 : 1;
-  if (!e.ctrlKey && Math.abs(e.deltaX) > Math.abs(e.deltaY)) return null;
+  if (!e.ctrlKey && (e.shiftKey || Math.abs(e.deltaX) > Math.abs(e.deltaY))) return null;
   return Math.exp(clamp(e.deltaY * px, -100, 100) * (e.ctrlKey ? 0.01 : 0.004));
+}
+
+/**
+ * How far one wheel event moves a zoomed timeline sideways, in pixels (positive moves later): a sideways
+ * swipe, or Shift with a mouse wheel. Null for anything that zooms instead (see `wheelZoom`).
+ */
+export function wheelPan(e: Pick<WheelEvent, "deltaX" | "deltaY" | "deltaMode" | "ctrlKey"> & { shiftKey?: boolean }): number | null {
+  if (wheelZoom(e) !== null) return null;
+  const px = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? 400 : 1;
+  return (Math.abs(e.deltaX) >= Math.abs(e.deltaY) ? e.deltaX : e.deltaY) * px;
 }
 
 /** The closest the player's and the wall's timelines zoom: one minute across. */
@@ -80,20 +90,22 @@ export const MIN_SPAN = 60_000;
 /** Where the zoom buttons and keys stop on the way in or out, besides the whole timeline and `MIN_SPAN`. */
 const ZOOM_STOPS = [6 * 3600_000, 3600_000, 600_000];
 /**
- * A timeline's zoom: how much time it shows (Infinity for all of it) and where that stretch starts
- * (null to place it around the playhead).
+ * A timeline's zoom: how much time it shows (Infinity for all of it), where that stretch starts (null to
+ * place it around the playhead), and whether the viewer moved it themselves (`free`: then it stays put
+ * even when the playhead is elsewhere).
  */
-export type Zoom = { span: number; start: number | null };
+export type Zoom = { span: number; start: number | null; free?: boolean };
 export const UNZOOMED: Zoom = { span: Infinity, start: null };
 
 /**
  * The stretch of `[lo, hi]` a timeline at `z` shows. Zoomed in, it holds still while the playhead `t`
  * is inside it, so clicks and drags land where aimed, and re-centres when the playhead leaves (live
- * sits near the right edge).
+ * sits near the right edge). Moved by the viewer, it holds still wherever the playhead is.
  */
 export function zoomedView(z: Zoom, t: number, lo: number, hi: number, live: boolean): [number, number] {
   const span = Math.min(z.span, hi - lo), s = z.start;
   if (span >= hi - lo) return [lo, hi];
+  if (z.free && s !== null) { const a = clamp(s, lo, hi - span); return [a, a + span]; }
   const fits = s !== null && s >= lo && s + span <= hi && t >= s && t <= s + span;
   const a = fits ? s : clamp(t - span * (live ? 0.9 : 0.5), lo, hi - span);
   return [a, a + span];
@@ -102,16 +114,37 @@ export function zoomedView(z: Zoom, t: number, lo: number, hi: number, live: boo
 /**
  * Zooms by `factor` (above 1 widens), keeping the moment at `frac` of the width in place, or the
  * playhead when `frac` is undefined (the buttons and keys). The playhead never leaves the view, so the
- * zoom drifts towards it when the pointer is far from it.
+ * zoom drifts towards it when the pointer is far from it. A view the viewer moved away from the
+ * playhead stays where it is: it zooms around the pointer, or its middle.
  */
 export function zoomTimeline(z: Zoom, factor: number, frac: number | undefined, t: number, lo: number, hi: number, live: boolean): Zoom {
   const [a, b] = zoomedView(z, t, lo, hi, live), full = hi - lo;
   const span = clamp((b - a) * factor, Math.min(MIN_SPAN, full), full);
   if (span >= full) return UNZOOMED;
-  const f = frac ?? clamp((t - a) / (b - a), 0, 1), at = a + f * (b - a);
-  const s = clamp(clamp(at - f * span, t - span, t), lo, hi - span);
-  return { span, start: s };
+  const away = !!z.free && (t < a || t > b);
+  const f = frac ?? (away ? 0.5 : clamp((t - a) / (b - a), 0, 1)), at = a + f * (b - a);
+  const s = clamp(away ? at - f * span : clamp(at - f * span, t - span, t), lo, hi - span);
+  return z.free ? { span, start: s, free: true } : { span, start: s };
 }
+
+/**
+ * Moves a zoomed timeline `by` milliseconds (positive is later), stopping at `lo` and `hi`. The view
+ * then stays put, wherever the playhead is, until `followPlayhead`. Does nothing unzoomed.
+ */
+export function panTimeline(z: Zoom, by: number, t: number, lo: number, hi: number, live: boolean): Zoom {
+  const [a, b] = zoomedView(z, t, lo, hi, live);
+  if (b - a >= hi - lo) return z;
+  return { span: b - a, start: clamp(a + by, lo, hi - (b - a)), free: true };
+}
+
+/**
+ * Hands a zoomed timeline back to the playhead: re-centred on it (`start` null), or kept where it is
+ * when the playhead was just put inside it (`start`, the view's current start).
+ */
+export const followPlayhead = (z: Zoom, start: number | null = null): Zoom => (z.span === Infinity ? z : { span: z.span, start });
+
+/** Where the playhead is against a zoomed timeline's view: before it, after it, or in it. */
+export const playheadSide = (t: number, a: number, b: number): -1 | 0 | 1 => (t < a ? -1 : t > b ? 1 : 0);
 
 /** The span the zoom buttons and keys go to next from `span`: the next stop in (`dir` 1) or out (-1). */
 export function nextZoomStop(span: number, dir: 1 | -1, full: number): number {

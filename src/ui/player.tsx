@@ -1,5 +1,5 @@
 "use client";
-import { ArrowLeft, CalendarDays, CircleAlert, CircleCheck, Download, Lock, Maximize, Pause, Play, RotateCcw, RotateCw, ZoomIn, ZoomOut } from "lucide-react";
+import { ArrowLeft, CalendarDays, ChevronLeft, ChevronRight, CircleAlert, CircleCheck, Download, Lock, Maximize, Pause, Play, RotateCcw, RotateCw, ZoomIn, ZoomOut } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
@@ -13,7 +13,8 @@ import { LoadingSpinner, RecordedVideo } from "./recorded-video";
 import { windowStart } from "./recorded-playback";
 import { dragTrim, nearestEnd, panTrim, startTrim as newTrim, TRIM_SPAN, typeTrim as typedTrim, zoomedSpan, zoomTrim as zoomedTrim, type End, type Trim } from "./trim";
 import { claimSound, setSound, SoundButton, useSound } from "./sound";
-import { cutHoles, DOT_REACH_PX, fmtAgo, fmtSkipped, fmtSpan, MIN_SPAN, nearestEvent, nextZoomStop, tickTimes, timelineBounds, UNZOOMED, wheelZoom, zoomedView, zoomTimeline, type Zoom } from "./timeline";
+import { cutHoles, DOT_REACH_PX, fmtAgo, fmtSkipped, fmtSpan, followPlayhead, MIN_SPAN, nearestEvent, nextZoomStop, panTimeline, playheadSide, tickTimes, timelineBounds, UNZOOMED, wheelPan, wheelZoom, zoomedView, zoomTimeline, type Zoom } from "./timeline";
+import { labelDrag } from "./timeline-drag";
 import { ScrubStill, WindowWarmer } from "./scrub-still";
 
 type Ranges = { ranges: [number, number][]; precision: "exact" | "bounds" };
@@ -101,7 +102,7 @@ export function Player({ cameraId }: { cameraId: string }) {
   const soundOn = useSound() === cameraId;
   // Opening a camera while sound is on (it was playing for another one) brings the sound along.
   useEffect(() => claimSound(cameraId), [cameraId]);
-  const box = useRef<HTMLDivElement>(null), tl = useRef<HTMLDivElement>(null), lastMove = useRef(0), lastTrimSeek = useRef(0);
+  const box = useRef<HTMLDivElement>(null), tl = useRef<HTMLDivElement>(null), strip = useRef<HTMLDivElement>(null), lastMove = useRef(0), lastTrimSeek = useRef(0);
 
   useEffect(() => { api<{ cameras: Camera[] }>("/cameras").then((r) => setCam(r.cameras.find((c) => c.id === cameraId) ?? "gone")).catch(fail); }, [cameraId, me.preview?.subject.id]);
 
@@ -140,6 +141,8 @@ export function Player({ cameraId }: { cameraId: string }) {
     if (ms >= Date.now() - 5000) { setLive(true); setPinned(false); setT(Date.now()); setPlaying(true); return; }
     setLive(false); setT(ms); setTarget((p) => ({ ms, n: p.n + 1 })); if (play) setPlaying(true);
   }, []);
+  /** A jump the viewer asked for: a view they slid away hands back to the playhead (see `followPlayhead`). */
+  const goTo = (ms: number) => { setZoom((z) => (z.free ? followPlayhead(z) : z)); seek(ms); };
 
   // ---- choosing a clip: two handles on the timeline, or typed times ----
   const maxClip = me.limits.clipMaxSeconds * 1000;
@@ -181,16 +184,21 @@ export function Player({ cameraId }: { cameraId: string }) {
     setZoom(zoomTimeline(zoom, to / (b0 - a0), undefined, t, lo, hi, live));
     setZoomNote((p) => ({ text: to < hi - lo ? fmtSpan(to) : rolling ? "24 hours" : "Whole day", n: (p?.n ?? 0) + 1 }));
   };
-  // The wheel or a pinch zooms the timeline smoothly around the pointer. While choosing a clip, a sideways
-  // scroll pans. A native listener, because React's wheel handler can't stop the page from scrolling or zooming.
+  /** Slides the zoomed timeline by `frac` of its width (positive is later), or the clip timeline while choosing a clip. */
+  const panBy = (frac: number) => {
+    if (trim) panTrimBy(frac);
+    else setZoom((z) => { const [a0, b0] = zoomedView(z, t, lo, hi, live); return panTimeline(z, frac * (b0 - a0), t, lo, hi, live); });
+  };
+  // The wheel or a pinch zooms the timeline smoothly around the pointer; a sideways swipe, or Shift with
+  // the wheel, slides it. A native listener, because React's wheel handler can't stop the page from scrolling or zooming.
   useEffect(() => {
-    const el = tl.current;
+    const el = strip.current;
     if (!el) return;
     const wheel = (e: WheelEvent) => {
       e.preventDefault();
       if (trim?.grab) return;
       const r = el.getBoundingClientRect(), frac = clamp((e.clientX - r.left) / r.width, 0, 1), factor = wheelZoom(e);
-      if (factor === null) { if (trim) panTrimBy(((e.deltaMode === 1 ? 16 : 1) * e.deltaX) / r.width); return; }
+      if (factor === null) { const px = wheelPan(e); if (px) panBy(px / r.width); return; }
       if (trim) zoomTrim(factor, frac, false);
       else setZoom((z) => zoomTimeline(z, factor, frac, t, lo, hi, live));
     };
@@ -280,15 +288,19 @@ export function Player({ cameraId }: { cameraId: string }) {
   if (trim) [a, b] = trim.view;
   else {
     [a, b] = zoomedView(zoom, t, lo, hi, live);
-    if (b - a < hi - lo && a !== zoom.start) setZoom({ span: b - a, start: a });
+    if (b - a < hi - lo && a !== zoom.start) setZoom({ ...zoom, span: b - a, start: a });
   }
+  const zoomed = trim ? true : b - a < hi - lo;
   const step = TICKS.find((s) => (b - a) / s <= 6) ?? TICKS[TICKS.length - 1];
   // When the timeline reaches now, the right edge reads "Now" and labels too close to it are dropped. Today's midnight reads "Today".
   const toNow = b >= clock - 2000, today = dayBounds(clock, tz)[0];
-  const ticks = tickTimes(a, b, step, tz).filter((m) => !toNow || (b - m) / (b - a) > 0.08);
   /** Dragged far enough right that letting go goes live (see `seek`). */
   const dragging = !!scrub && !scrub.held, toLive = dragging && scrub.ms >= clock - 5000;
   const pt = dragging ? scrub.ms : t, showLive = dragging ? toLive : live;
+  // Moved away from the playhead, a chip at that edge leads back to it. Arrows slide the view while there's more on either side.
+  const side = trim ? 0 : playheadSide(showLive ? clock : pt, a, b + 2000 * +showLive);
+  const more: [boolean, boolean] = [!trim && a > lo + 1, !trim && !toNow && b < hi - 1];
+  const ticks = tickTimes(a, b, step, tz).filter((m) => (!toNow || (b - m) / (b - a) > 0.08) && !(more[0] && (m - a) / (b - a) < 0.06) && !(more[1] && (b - m) / (b - a) < 0.06));
   const ago = showLive ? null : fmtAgo(clock - pt);
   const pct = (ms: number) => `${Math.min(100, Math.max(0, ((ms - a) / (b - a)) * 100))}%`;
   const at = (el: HTMLElement, clientX: number) => { const r = el.getBoundingClientRect(); return a + Math.min(1, Math.max(0, (clientX - r.left) / r.width)) * (b - a); };
@@ -300,6 +312,7 @@ export function Player({ cameraId }: { cameraId: string }) {
   const evStart = (e: ActivityEvent) => e.startMs - me.limits.prerollSeconds * 1000;
   // The bar shows recorded time with the holes of loaded windows cut out, those wide enough to see.
   const halfPx = (b - a) / tlWidth / 2;
+  const labels = labelDrag((f) => { if (zoomed) panBy(f); }, (el, x) => { if (trim) return; const ms = at(el, x); setZoom((z) => followPlayhead(z, a)); seek(ms); });
   const bar = rec ? cutHoles(rec.ranges.filter(([s, e]) => e > a && s < b), Object.values(holes).flat().filter(([s, e]) => e > a && s < b && e - s >= halfPx)) : [];
 
   return (
@@ -320,9 +333,9 @@ export function Player({ cameraId }: { cameraId: string }) {
           <div><div className="mb-1 font-medium text-zinc-50">{missing ? (nextRange && nextRange[0] - t >= LONG_GAP ? `Nothing recorded until ${fmtShort(nextRange[0], tz)}` : `No recording at ${fmtTime(t, tz)}`) : gap ? `Nothing recorded until ${fmtTime(gap.to, tz)}` : "Camera offline"}</div>
             <div className="mt-4 flex justify-center gap-2">
               {!missing && gap && <Button variant="outline" className="border-white/30 bg-transparent text-white" onClick={() => { setGap(null); setPlaying(true); }}>Keep playing</Button>}
-              {missing && nextRange && <Button variant="outline" className="border-white/30 bg-transparent text-white" onClick={() => seek(nextRange[0] + 1000)}>Skip to {fmtShort(nextRange[0], tz)}</Button>}
-              {!missing && !gap && rec?.ranges.length ? <Button variant="outline" className="border-white/30 bg-transparent text-white" onClick={() => seek(rec.ranges[rec.ranges.length - 1][1] - 60000)}>Watch last recording</Button> : null}
-              {(missing || gap) && <Button variant="outline" className="border-white/30 bg-transparent text-white" onClick={() => seek(Date.now())}>Go live</Button>}
+              {missing && nextRange && <Button variant="outline" className="border-white/30 bg-transparent text-white" onClick={() => goTo(nextRange[0] + 1000)}>Skip to {fmtShort(nextRange[0], tz)}</Button>}
+              {!missing && !gap && rec?.ranges.length ? <Button variant="outline" className="border-white/30 bg-transparent text-white" onClick={() => goTo(rec.ranges[rec.ranges.length - 1][1] - 60000)}>Watch last recording</Button> : null}
+              {(missing || gap) && <Button variant="outline" className="border-white/30 bg-transparent text-white" onClick={() => goTo(Date.now())}>Go live</Button>}
             </div></div>
         </div>
       )}
@@ -339,14 +352,15 @@ export function Player({ cameraId }: { cameraId: string }) {
         <>
           <div className="absolute inset-0 z-10" onClick={() => setJump(false)} />
           <div role="dialog" aria-label="Jump to a time" className="absolute top-14 right-4 z-20 grid w-64 gap-2 rounded-xl border bg-popover p-3 text-popover-foreground shadow-xl">
-            <Input type="date" aria-label="Date" value={dateInput(t, tz)} onChange={(e) => { if (!e.target.value) return; const [y, m, d] = e.target.value.split("-").map(Number), p = zonedParts(t, tz), ms = zonedToUtc(y, m, d, p.hour, p.minute, p.second, tz); setPinned(ms < dayBounds(now(), tz)[0]); seek(ms); }} />
-            <Input type="time" step={1} aria-label="Time" value={timeInput(t, tz)} onChange={(e) => { if (!e.target.value) return; const [h, mi, s = 0] = e.target.value.split(":").map(Number), p = zonedParts(t, tz); seek(zonedToUtc(p.year, p.month, p.day, h, mi, s, tz)); }} />
+            <Input type="date" aria-label="Date" value={dateInput(t, tz)} onChange={(e) => { if (!e.target.value) return; const [y, m, d] = e.target.value.split("-").map(Number), p = zonedParts(t, tz), ms = zonedToUtc(y, m, d, p.hour, p.minute, p.second, tz); setPinned(ms < dayBounds(now(), tz)[0]); goTo(ms); }} />
+            <Input type="time" step={1} aria-label="Time" value={timeInput(t, tz)} onChange={(e) => { if (!e.target.value) return; const [h, mi, s = 0] = e.target.value.split(":").map(Number), p = zonedParts(t, tz); goTo(zonedToUtc(p.year, p.month, p.day, h, mi, s, tz)); }} />
             <Select aria-label="Time zone" value={typeof me.preferences.tz === "string" ? me.preferences.tz : "recorder"} onChange={(e) => setPref("tz", e.target.value)}>{ZONES.map(([k, l]) => <option key={k} value={k}>{l}</option>)}</Select>
           </div>
         </>
       )}
       <div className={`absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/85 to-transparent px-4 pt-12 pb-[max(0.9rem,env(safe-area-inset-bottom))] transition-opacity ${idle ? "opacity-0" : ""}`}>
         {zoomNote && <div key={zoomNote.n} role="status" className="pointer-events-none absolute top-5 left-1/2 -translate-x-1/2 rounded-md bg-black/75 px-2.5 py-1 text-xs font-semibold whitespace-nowrap">{zoomNote.text}</div>}
+        <div ref={strip}>
         <div ref={tl} className="relative h-8 cursor-pointer touch-none select-none before:absolute before:inset-x-0 before:-top-4 before:-bottom-5 before:content-['']" role="slider" aria-label="Timeline" aria-valuemin={a} aria-valuemax={b} aria-valuenow={Math.round(pt)} aria-valuetext={fmtTime(pt, tz)} tabIndex={0}
           onPointerDown={(e) => {
             e.currentTarget.setPointerCapture(e.pointerId); const ms = at(e.currentTarget, e.clientX);
@@ -355,8 +369,8 @@ export function Player({ cameraId }: { cameraId: string }) {
             pressedDot.current = ev ? e.clientX : null;
             startScrub(ev ? evStart(ev) : ms);
           }}
-          onPointerUp={(e) => { if (trim?.grab) drag(trim.grab, at(e.currentTarget, e.clientX), true); else if (dragging) endScrub(scrub.ms); }}
-          onPointerCancel={() => { if (trim?.grab) drag(trim.grab, trim[trim.grab], true); else if (dragging) endScrub(scrub.ms); }}
+          onPointerUp={(e) => { if (trim?.grab) drag(trim.grab, at(e.currentTarget, e.clientX), true); else if (dragging) { setZoom((z) => followPlayhead(z, a)); endScrub(scrub.ms); } }}
+          onPointerCancel={() => { if (trim?.grab) drag(trim.grab, trim[trim.grab], true); else if (dragging) { setZoom((z) => followPlayhead(z, a)); endScrub(scrub.ms); } }}
           onPointerMove={(e) => {
             const ms = at(e.currentTarget, e.clientX), y = e.currentTarget.getBoundingClientRect().top;
             if (trim) { if (e.buttons && trim.grab) drag(trim.grab, ms); } else if (e.buttons && dragging) {
@@ -377,13 +391,21 @@ export function Player({ cameraId }: { cameraId: string }) {
             <i className="pointer-events-none absolute bottom-[1px] h-[19px] border-y-2 border-yellow-400 bg-yellow-400/30" style={{ left: pct(trim.a), right: `calc(100% - ${pct(trim.b)})` }} />
             {(["a", "b"] as const).map((g) => <i key={g} className="pointer-events-none absolute -bottom-0.5 h-[25px] w-3 -translate-x-1/2 rounded-[4px] bg-yellow-400 shadow" style={{ left: pct(trim[g]) }} />)}
             {trim.grab && <span className="pointer-events-none absolute bottom-8 -translate-x-1/2 rounded bg-yellow-400 px-1.5 py-px text-[11px] font-semibold whitespace-nowrap text-black" style={{ left: pct(trim[trim.grab]) }}>{fmtTime(trim[trim.grab], tz)}</span>}
-          </> : <i className={`pointer-events-none absolute bottom-[3px] size-[15px] -translate-x-1/2 rounded-full ${showLive ? "live-dot bg-red-500" : "bg-white shadow-[0_0_0_4px_rgba(255,255,255,.25)]"}`} style={{ left: pct(pt) }} />}
+          </> : side === 0 && <i className={`pointer-events-none absolute bottom-[3px] size-[15px] -translate-x-1/2 rounded-full ${showLive ? "live-dot bg-red-500" : "bg-white shadow-[0_0_0_4px_rgba(255,255,255,.25)]"}`} style={{ left: pct(pt) }} />}
           {dragging && (() => { const f = (scrub.ms - a) / (b - a); return <span className={`pointer-events-none absolute bottom-8 rounded-md bg-white px-2 py-0.5 text-sm font-semibold whitespace-nowrap text-black tabular-nums shadow ${f < 0.06 ? "" : f > 0.94 ? "-translate-x-full" : "-translate-x-1/2"}`} style={{ left: pct(scrub.ms) }}>{toLive ? "Live" : fmtTime(scrub.ms, tz)}</span>; })()}
-          {showLive && !trim && !dragging && <span className="pointer-events-none absolute right-0 bottom-[25px] rounded bg-red-500 px-1 text-[10px] leading-[14px] font-bold tracking-wide">LIVE</span>}
+          {showLive && !trim && !dragging && side === 0 && <span className="pointer-events-none absolute right-0 bottom-[25px] rounded bg-red-500 px-1 text-[10px] leading-[14px] font-bold tracking-wide">LIVE</span>}
+          {side !== 0 && <button type="button" title="Back to where you're watching" className={`absolute bottom-0 flex h-[21px] cursor-pointer items-center gap-0.5 rounded-full px-1.5 text-[11px] font-semibold whitespace-nowrap tabular-nums shadow ${side < 0 ? "left-0" : "right-0"} ${showLive ? "bg-red-500 text-white hover:bg-red-400" : "bg-white text-black hover:bg-zinc-200"}`}
+            onPointerDown={(e) => e.stopPropagation()} onClick={() => setZoom((z) => followPlayhead(z))}>
+            {side < 0 && <ChevronLeft className="size-3" />}{showLive ? "Live" : fmtTime(pt, tz)}{side > 0 && <ChevronRight className="size-3" />}
+          </button>}
         </div>
-        <div className="pointer-events-none relative mt-0.5 h-4 text-[11px] text-zinc-400">{ticks.map((m) => { const f = (m - a) / (b - a); return <span key={m} className={`absolute top-0 whitespace-nowrap ${f < 0.04 ? "" : f > 0.96 ? "-translate-x-full" : "-translate-x-1/2"} ${m === today ? "font-semibold text-zinc-200" : ""}`} style={{ left: pct(m) }}>{m === today ? "Today" : fmtShort(m, tz)}</span>; })}
+        <div className={`relative mt-0.5 h-4 touch-none text-[11px] text-zinc-400 select-none ${zoomed ? "cursor-grab active:cursor-grabbing" : "cursor-pointer"}`} {...labels}>{ticks.map((m) => { const f = (m - a) / (b - a); return <span key={m} className={`absolute top-0 whitespace-nowrap ${f < 0.04 ? "" : f > 0.96 ? "-translate-x-full" : "-translate-x-1/2"} ${m === today ? "font-semibold text-zinc-200" : ""}`} style={{ left: pct(m) }}>{m === today ? "Today" : fmtShort(m, tz)}</span>; })}
           {toNow && (live ? <span className="absolute top-0 right-0 font-semibold text-red-400">Now</span>
-            : <button type="button" className="pointer-events-auto absolute -top-1 -right-2 cursor-pointer rounded px-2 py-1 font-semibold text-red-400 hover:text-red-300" onClick={() => seek(Date.now())}>Now</button>)}</div>
+            : <button type="button" className="pointer-events-auto absolute -top-1 -right-2 cursor-pointer rounded px-2 py-1 font-semibold text-red-400 hover:text-red-300" onClick={() => goTo(Date.now())}>Now</button>)}
+          {more[0] && <button type="button" aria-label="Earlier" title="Earlier" className="absolute -top-1 -left-1.5 cursor-pointer rounded p-1 text-zinc-300 hover:bg-white/15 hover:text-white" onClick={() => panBy(-0.8)}><ChevronLeft className="size-3.5" /></button>}
+          {more[1] && <button type="button" aria-label="Later" title="Later" className="absolute -top-1 -right-1.5 cursor-pointer rounded p-1 text-zinc-300 hover:bg-white/15 hover:text-white" onClick={() => panBy(0.8)}><ChevronRight className="size-3.5" /></button>}
+        </div>
+        </div>
         {trim ? (
           <div className="mt-2 flex flex-wrap items-center gap-2">
             {(["a", "b"] as const).map((g) => <input key={g} type="time" step={1} aria-label={g === "a" ? "Clip starts" : "Clip ends"} value={timeInput(trim[g], tz)} onChange={(e) => typeTrim(g, e.target.value)} className="h-9 rounded-lg border border-white/30 bg-transparent px-2 text-sm text-white tabular-nums outline-none [color-scheme:dark] focus-visible:border-white" />)}
@@ -403,7 +425,7 @@ export function Player({ cameraId }: { cameraId: string }) {
             ? <span className="ml-2 flex items-center gap-2 tabular-nums"><span className="flex items-center gap-1.5 text-xs font-bold tracking-wide"><i className="size-2 rounded-full bg-red-500" />LIVE</span><span className="text-base text-zinc-400">{fmtTime(live ? t : clock, tz)}</span></span>
             : <span className="ml-2 text-base font-semibold tabular-nums">{fmtTime(pt, tz)}{ago && <span className="font-normal text-zinc-400 max-sm:hidden"> · {ago}</span>}</span>}
           <span className="flex-1" />
-          {!live && <Button variant="outline" size="sm" className="mr-1 rounded-full border-white/30 bg-transparent text-white hover:bg-white/15 hover:text-white" onClick={() => seek(Date.now())}><i className="size-1.5 rounded-full bg-zinc-400" />Go live</Button>}
+          {!live && <Button variant="outline" size="sm" className="mr-1 rounded-full border-white/30 bg-transparent text-white hover:bg-white/15 hover:text-white" onClick={() => goTo(Date.now())}><i className="size-1.5 rounded-full bg-zinc-400" />Go live</Button>}
           <Button variant="ghost" size="icon" className={ghost} aria-label="Zoom out" title="Zoom out (−)" disabled={b - a >= hi - lo} onClick={() => zoomBy(-1)}><ZoomOut /></Button>
           <Button variant="ghost" size="icon" className={ghost} aria-label="Zoom in" title="Zoom in (+)" disabled={b - a <= MIN_SPAN + 1} onClick={() => zoomBy(1)}><ZoomIn /></Button>
           {!live && <select aria-label="Playback speed" value={speed} onChange={(e) => setSpeed(Number(e.target.value))} className="h-9 rounded-lg bg-transparent px-1 text-sm text-white outline-none hover:bg-white/15 [&>option]:text-black">{[0.5, 1, 2, 4, 8].map((x) => <option key={x} value={x}>{x}×</option>)}</select>}
