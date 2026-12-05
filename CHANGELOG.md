@@ -1,5 +1,10 @@
 # CHANGELOG
 
+## 1.7.0 - 2026-12-04
+
+### Added
+- A button at the top of the sidebar hides it, and the camera page now has a button to show it again. Point at either button to see the keyboard shortcut.
+
 ## 1.6.0 - 2026-12-04
 
 ### Added
