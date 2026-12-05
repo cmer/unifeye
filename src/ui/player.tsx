@@ -13,8 +13,10 @@ import { LoadingSpinner, RecordedVideo } from "./recorded-video";
 import { windowStart } from "./recorded-playback";
 import { dragTrim, nearestEnd, panTrim, startTrim as newTrim, TRIM_SPAN, typeTrim as typedTrim, zoomedSpan, zoomTrim as zoomedTrim, type End, type Trim } from "./trim";
 import { claimSound, setSound, SoundButton, useSound } from "./sound";
-import { cutHoles, DOT_REACH_PX, fmtAgo, fmtSkipped, fmtSpan, followPlayhead, MIN_SPAN, nearestEvent, nextZoomStop, panTimeline, playheadSide, tickTimes, timelineBounds, UNZOOMED, wheelPan, wheelZoom, zoomedView, zoomTimeline, type Zoom } from "./timeline";
+import { cutHoles, dayLabel, DOT_REACH_PX, fmtAgo, fmtSkipped, fmtSpan, followPlayhead, MIN_SPAN, nearestEvent, nextZoomStop, panTimeline, playheadSide, REACH_BACK, tickTimes, timelineBounds, UNZOOMED, wheelPan, wheelZoom, zoomedView, zoomTimeline, type Zoom } from "./timeline";
+import { daysToLoad, useEarlierDays } from "./timeline-days";
 import { labelDrag } from "./timeline-drag";
+import { mergeRanges } from "./wall-rewind";
 import { ScrubStill, WindowWarmer } from "./scrub-still";
 
 type Ranges = { ranges: [number, number][]; precision: "exact" | "bounds" };
@@ -63,8 +65,9 @@ export function Player({ cameraId }: { cameraId: string }) {
   /** How far the timeline is zoomed in, and where (see `zoomedView`). */
   const [zoom, setZoom] = useState<Zoom>(UNZOOMED);
   const [zoomNote, setZoomNote] = useState<{ text: string; n: number } | null>(null);
-  const [rec, setRec] = useState<Ranges | null>(null);
-  const [events, setEvents] = useState<ActivityEvent[]>([]);
+  /** What the timeline's home stretch recorded and saw (see `timelineBounds`); days slid back to load apart (`useEarlierDays`). */
+  const [homeRec, setRec] = useState<Ranges | null>(null);
+  const [homeEvents, setEvents] = useState<ActivityEvent[]>([]);
   /** Nothing recorded where the recorded video is (see `RecordedVideo`). */
   const [missingRec, setMissingRec] = useState(false);
   /** A short note over the video that playback skipped time not recorded; `n` restarts it for each skip. */
@@ -117,6 +120,8 @@ export function Player({ cameraId }: { cameraId: string }) {
     return () => ro.disconnect();
   }, [ready]);
   const { rolling, lo, hi } = timelineBounds(t, clock, pinned, tz);
+  /** How far the timeline slides: back to the camera's oldest recording (or `REACH_BACK` when the recorder doesn't say), up to now. */
+  const reach: [number, number] = [Math.min(lo, (ready && cam.recordedFrom) || clock - REACH_BACK), Math.max(hi, clock)];
   // The last 24 hours are fetched from the top of the hour, so the request changes once an hour rather than every second.
   const fetchFrom = rolling ? Math.floor(lo / 3600_000) * 3600_000 : lo, fetchTo = rolling ? 0 : hi;
   useEffect(() => {
@@ -179,15 +184,15 @@ export function Player({ cameraId }: { cameraId: string }) {
   const panTrimBy = (frac: number) => { const at = now(); setTrim((tr) => tr && panTrim(tr, frac, at)); };
   /** The buttons and keys zoom to the next stop in (1) or out (-1), around the playhead (see `nextZoomStop`). */
   const zoomBy = (d: 1 | -1) => {
-    const [a0, b0] = zoomedView(zoom, t, lo, hi, live), to = nextZoomStop(b0 - a0, d, hi - lo);
+    const [a0, b0] = zoomedView(zoom, t, lo, hi, live, reach), to = nextZoomStop(b0 - a0, d, hi - lo);
     if (Math.abs(to - (b0 - a0)) < 1) return;
-    setZoom(zoomTimeline(zoom, to / (b0 - a0), undefined, t, lo, hi, live));
+    setZoom(zoomTimeline(zoom, to / (b0 - a0), undefined, t, lo, hi, live, reach));
     setZoomNote((p) => ({ text: to < hi - lo ? fmtSpan(to) : rolling ? "24 hours" : "Whole day", n: (p?.n ?? 0) + 1 }));
   };
   /** Slides the zoomed timeline by `frac` of its width (positive is later), or the clip timeline while choosing a clip. */
   const panBy = (frac: number) => {
     if (trim) panTrimBy(frac);
-    else setZoom((z) => { const [a0, b0] = zoomedView(z, t, lo, hi, live); return panTimeline(z, frac * (b0 - a0), t, lo, hi, live); });
+    else setZoom((z) => { const [a0, b0] = zoomedView(z, t, lo, hi, live, reach); return panTimeline(z, frac * (b0 - a0), t, lo, hi, live, reach); });
   };
   // The wheel or a pinch zooms the timeline smoothly around the pointer; a sideways swipe, or Shift with
   // the wheel, slides it. A native listener, because React's wheel handler can't stop the page from scrolling or zooming.
@@ -200,7 +205,7 @@ export function Player({ cameraId }: { cameraId: string }) {
       const r = el.getBoundingClientRect(), frac = clamp((e.clientX - r.left) / r.width, 0, 1), factor = wheelZoom(e);
       if (factor === null) { const px = wheelPan(e); if (px) panBy(px / r.width); return; }
       if (trim) zoomTrim(factor, frac, false);
-      else setZoom((z) => zoomTimeline(z, factor, frac, t, lo, hi, live));
+      else setZoom((z) => zoomTimeline(z, factor, frac, t, lo, hi, live, reach));
     };
     el.addEventListener("wheel", wheel, { passive: false });
     return () => el.removeEventListener("wheel", wheel);
@@ -209,6 +214,16 @@ export function Player({ cameraId }: { cameraId: string }) {
     if (!trim) return;
     try { const r = await api<{ id: string }>("/exports", { method: "POST", body: { cameraId, startMs: Math.round(trim.a), endMs: Math.round(trim.b) } }); setJob({ id: r.id, status: "running", error: null }); } catch (e) { fail(e); }
   };
+
+  // Slid back past what the timeline loads itself, it loads those days too; once slid, the stretch one width earlier as well, so the next step is ready.
+  const [va, vb] = trim ? trim.view : zoomedView(zoom, t, lo, hi, live, reach);
+  const earlier = useEarlierDays(cameraId, ready ? daysToLoad(va - (zoom.free ? vb - va : 0), vb, [fetchFrom, fetchTo ? Math.min(fetchTo, clock) : clock], reach[0], clock, tz) : [],
+    (from, to) => Promise.all([api<Ranges>(`/cameras/${cameraId}/recordings?from=${from}&to=${to}`), api<{ events: ActivityEvent[] }>(`/events?cameraId=${cameraId}&from=${from}&to=${to}&limit=1000`)]), tz);
+  const days = Object.values(earlier);
+  const rec: Ranges | null = homeRec && days.length
+    ? { ranges: mergeRanges([homeRec.ranges, ...days.map(([r]) => r.ranges)]), precision: homeRec.precision === "exact" && days.every(([r]) => r.precision === "exact") ? "exact" : "bounds" }
+    : homeRec;
+  const events = days.length ? [...new Map([...days.flatMap(([, e]) => e.events), ...homeEvents].map((e) => [e.id, e])).values()] : homeEvents;
 
   const missing = !live && missingRec;
   const hasAudio = live ? liveAudio : recAudio;
@@ -287,19 +302,20 @@ export function Player({ cameraId }: { cameraId: string }) {
   // Zoomed in, the timeline shows a stretch around the playhead (see `zoomedView`).
   if (trim) [a, b] = trim.view;
   else {
-    [a, b] = zoomedView(zoom, t, lo, hi, live);
-    if (b - a < hi - lo && a !== zoom.start) setZoom({ ...zoom, span: b - a, start: a });
+    [a, b] = zoomedView(zoom, t, lo, hi, live, reach);
+    if ((zoom.free || b - a < hi - lo) && a !== zoom.start) setZoom({ ...zoom, span: b - a, start: a });
   }
-  const zoomed = trim ? true : b - a < hi - lo;
+  /** Whether there's anywhere to slide the timeline to. */
+  const slides = !!trim || reach[1] - reach[0] > b - a + 1;
   const step = TICKS.find((s) => (b - a) / s <= 6) ?? TICKS[TICKS.length - 1];
   // When the timeline reaches now, the right edge reads "Now" and labels too close to it are dropped. Today's midnight reads "Today".
-  const toNow = b >= clock - 2000, today = dayBounds(clock, tz)[0];
+  const toNow = b >= clock - 2000;
   /** Dragged far enough right that letting go goes live (see `seek`). */
   const dragging = !!scrub && !scrub.held, toLive = dragging && scrub.ms >= clock - 5000;
   const pt = dragging ? scrub.ms : t, showLive = dragging ? toLive : live;
   // Moved away from the playhead, a chip at that edge leads back to it. Arrows slide the view while there's more on either side.
   const side = trim ? 0 : playheadSide(showLive ? clock : pt, a, b + 2000 * +showLive);
-  const more: [boolean, boolean] = [!trim && a > lo + 1, !trim && !toNow && b < hi - 1];
+  const more: [boolean, boolean] = [!trim && a > reach[0] + 1, !trim && !toNow && b < reach[1] - 1];
   const ticks = tickTimes(a, b, step, tz).filter((m) => (!toNow || (b - m) / (b - a) > 0.08) && !(more[0] && (m - a) / (b - a) < 0.06) && !(more[1] && (b - m) / (b - a) < 0.06));
   const ago = showLive ? null : fmtAgo(clock - pt);
   const pct = (ms: number) => `${Math.min(100, Math.max(0, ((ms - a) / (b - a)) * 100))}%`;
@@ -312,7 +328,7 @@ export function Player({ cameraId }: { cameraId: string }) {
   const evStart = (e: ActivityEvent) => e.startMs - me.limits.prerollSeconds * 1000;
   // The bar shows recorded time with the holes of loaded windows cut out, those wide enough to see.
   const halfPx = (b - a) / tlWidth / 2;
-  const labels = labelDrag((f) => { if (zoomed) panBy(f); }, (el, x) => { if (trim) return; const ms = at(el, x); setZoom((z) => followPlayhead(z, a)); seek(ms); });
+  const labels = labelDrag((f) => { if (slides) panBy(f); }, (el, x) => { if (trim) return; const ms = at(el, x); setZoom((z) => followPlayhead(z, a)); seek(ms); });
   const bar = rec ? cutHoles(rec.ranges.filter(([s, e]) => e > a && s < b), Object.values(holes).flat().filter(([s, e]) => e > a && s < b && e - s >= halfPx)) : [];
 
   return (
@@ -399,7 +415,7 @@ export function Player({ cameraId }: { cameraId: string }) {
             {side < 0 && <ChevronLeft className="size-3" />}{showLive ? "Live" : fmtTime(pt, tz)}{side > 0 && <ChevronRight className="size-3" />}
           </button>}
         </div>
-        <div className={`relative mt-0.5 h-4 touch-none text-[11px] text-zinc-400 select-none ${zoomed ? "cursor-grab active:cursor-grabbing" : "cursor-pointer"}`} {...labels}>{ticks.map((m) => { const f = (m - a) / (b - a); return <span key={m} className={`absolute top-0 whitespace-nowrap ${f < 0.04 ? "" : f > 0.96 ? "-translate-x-full" : "-translate-x-1/2"} ${m === today ? "font-semibold text-zinc-200" : ""}`} style={{ left: pct(m) }}>{m === today ? "Today" : fmtShort(m, tz)}</span>; })}
+        <div className={`relative mt-0.5 h-4 touch-none text-[11px] text-zinc-400 select-none ${slides ? "cursor-grab active:cursor-grabbing" : "cursor-pointer"}`} {...labels}>{ticks.map((m) => { const f = (m - a) / (b - a), day = dayLabel(m, clock, tz); return <span key={m} className={`absolute top-0 whitespace-nowrap ${f < 0.04 ? "" : f > 0.96 ? "-translate-x-full" : "-translate-x-1/2"} ${day ? "font-semibold text-zinc-200" : ""}`} style={{ left: pct(m) }}>{day ?? fmtShort(m, tz)}</span>; })}
           {toNow && (live ? <span className="absolute top-0 right-0 font-semibold text-red-400">Now</span>
             : <button type="button" className="pointer-events-auto absolute -top-1 -right-2 cursor-pointer rounded px-2 py-1 font-semibold text-red-400 hover:text-red-300" onClick={() => goTo(Date.now())}>Now</button>)}
           {more[0] && <button type="button" aria-label="Earlier" title="Earlier" className="absolute -top-1 -left-1.5 cursor-pointer rounded p-1 text-zinc-300 hover:bg-white/15 hover:text-white" onClick={() => panBy(-0.8)}><ChevronLeft className="size-3.5" /></button>}

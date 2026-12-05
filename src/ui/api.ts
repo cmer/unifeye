@@ -2,7 +2,7 @@
 import { recordRequestFailure } from "./diagnostics";
 
 /** Thin client for the Unifeye API. The server decides everything; this only carries the session. */
-export interface Camera { id: string; name: string; tags: string[]; missing: boolean; online: boolean; eventTypes: string[]; hasLive: boolean }
+export interface Camera { id: string; name: string; tags: string[]; missing: boolean; online: boolean; eventTypes: string[]; hasLive: boolean; /** When the recorder's oldest footage of this camera starts, if it says. */ recordedFrom: number | null }
 export interface ViewSummary { id: string; name: string; type: "dynamic" | "static"; visibility: "private" | "curated"; columns: number; count: number; editable: boolean }
 export interface Me {
   user: { id: string; name: string; role: "admin" | "staff"; signsInWith: "oidc" | "local" | "cloudflare"; hasPassword: boolean };
