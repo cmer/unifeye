@@ -107,7 +107,7 @@ export class Recordings {
     if (!Number.isFinite(tMs) || tMs > now - 3000 || tMs < now - 400 * 864e5) throw new HttpError(404, "no_recording", "Nothing recorded at this time");
     const startMs = Math.floor(tMs / W) * W, endMs = Math.min(startMs + W, now - 2000);
     const complete = endMs === startMs + W;
-    const key = `${cameraId}_${startMs}_${complete ? "full" : Math.floor(endMs / 10_000)}${low ? "_low" : ""}`, stem = join(this.dir("playback"), `${key}.v4`);
+    const key = `${cameraId}_${startMs}_${complete ? "full" : Math.floor(endMs / 10_000)}${low ? "_low" : ""}`, stem = join(this.dir("playback"), `${key}.v5`);
     const cached = await this.cached(stem);
     if (cached && (!cached.stale || files)) return cached.w;
     let f = this.inflight.get(key);

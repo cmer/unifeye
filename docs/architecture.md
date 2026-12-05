@@ -693,8 +693,8 @@ window's files wait in hidden elements at that entry. These decisions live in
 `src/ui/recorded-playback.ts`: one state object (`Playback`: the window playing, the cursor in its
 entries, whether it began with a seek, whether the high-resolution order is still to come) is stepped
 on every animation frame by `stepPlayback`, which starts a new window with a seek, swaps in the full
-order when it arrives (from the moment asked for within 10 seconds of a seek, else from where the
-base is), and plays the entries (`stepEntries`). A hand-over (`handOver`) records the window it came
+order when it arrives (from where the base is, or from the moment asked for if only the high file has
+it and less than 10 seconds have been shown since the seek), and plays the entries (`stepEntries`). A hand-over (`handOver`) records the window it came
 from, so a frame of that window that runs before the player catches up does nothing. `RecordedVideo`
 (`src/ui/recorded-video.tsx`, shared by the player and the wall) only wires them to its video elements. Choosing a clip's ends on the timeline follows the rules in `src/ui/trim.ts`.
 Dragging along the timeline does not seek: the video pauses and a full-size still from the recording
@@ -773,7 +773,8 @@ threshold it uses is in one settings object, `PLACEMENT`. Its other files (`pict
   - The low channel's stamps follow the camera to within about a second and show every hole in the
     recording, so they are the timeline: base times are exact, and a hole is a hole.
   - The high channel's stamps cannot be used as they are. On third-party cameras the recorder's clock
-    for that channel runs ahead of the camera, so a GOP is stamped late (its lag): the lag grows as
+    for that channel can run ahead of the camera (seen while the recorder was losing packets; one that
+    keeps up stamps within a second), so a GOP is stamped late (its lag): the lag grows as
     footage is written and across stalls, and at about 32 seconds the recorder starts again near
     zero, after leaving out about half a minute (measured with `scripts/adaptive-eval`; see
     `docs/verification.md`). Protect's own player lays the high channel over the low one by these
@@ -787,7 +788,10 @@ threshold it uses is in one settings object, `PLACEMENT`. Its other files (`pict
     GOP's stamp runs. A search over the GOPs in order treats a run of GOPs that follow on as one rigid
     piece, allows breaks, stalls and the recorder starting again as measured, and scores each GOP's
     keyframe against the low frame at the time its lag gives it (or a fixed score where the low
-    channel has a hole). The order is then built by time alone: `over` where both channels have the
+    channel has a hole). Two rules keep that search from inventing a lag. A hole never scores above
+    the GOP's own best match, and a GOP that matches nothing (a still scene) is left to its stamp and
+    neighbours. And the stamps are taken to be on time (within `PLACEMENT.lag.onTimeSec`) unless
+    running late fits the pictures clearly better (`clear`). The order is then built by time alone: `over` where both channels have the
     moment, `base` or `insert` where one does.
   - A GOP recorded inside a window can be stamped after it, so the high channel is exported up to
     `highReachMs` (the largest lag searched) past the window's end, and the pictures are compared
@@ -830,9 +834,9 @@ threshold it uses is in one settings object, `PLACEMENT`. Its other files (`pict
   a gap. No burned-in clock is read: cameras need not show one.
 - **Early answer.** The high-resolution export is larger and placing it takes a moment, so
   `info?early=1` answers as soon as the base is ready, with entries for the base alone and
-  `pending: true`. The player starts on the base and asks again for the full order; when it arrives
-  shortly after a seek, playback restarts at the chosen moment (which may be one only the high file
-  has), and later it carries on from where the base is.
+  `pending: true`. The player starts on the base and asks again for the full order; when it arrives,
+  playback carries on from where the base is, so nothing plays twice. Only shortly after a seek to a
+  moment the high file alone has does it restart there.
 
 The player shows the high-resolution file only once it has the right frame; sound comes from the base
 alone, so inserts are silent. Without a usable high-resolution file, inserts are skipped and overs

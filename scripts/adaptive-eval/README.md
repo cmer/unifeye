@@ -68,13 +68,19 @@ Protect 7.3). Placement changes should keep or beat these; record new numbers in
 | `order.mts` | 42 moments shown after a later one |
 | `clock.mts` | Low keyframe times within 4.1 s of the clock at the median, 16.1 s at p90, 35.7 s at worst |
 
-With the recorder's stamps (the product's normal path since 2026-11-18), measured that day on `d0`
-to `d13` (fourteen five-minute windows from twelve cameras, Protect 7.3.74):
+With the recorder's stamps (the product's normal path), measured on 2026-12-04. `d0` to `d14` come from
+a recorder that was losing packets and stamped the high channel up to 32 s late; `d15` to `d20` from
+the same recorder after that was fixed, when it stamps on time. Keep both groups: a change that helps
+one can hurt the other.
 
-| Script | Result |
-| --- | --- |
-| `windows.mts` | 42 one-minute windows holding 1393 s of footage by the clock: 65 s shown out of order (about a dozen misplaced runs, nearly all in still scenes), 8 s shown twice, 86 s never shown. Shown time is within 0.4 s of the clock at the median and 5.5 s at p90. |
-| `lag.mts` | 731 high GOPs with a readable clock: 552 placed within 1.5 s of it, 650 within 4 s. The high channel's stamps ran late by 16 s at the median and 32.5 s at most. |
+| Script | Datasets | Result |
+| --- | --- | --- |
+| `windows.mts` | `d15` to `d20` | 26 one-minute windows, 1511 s by the clock: 0 s out of order, 0 s twice. Shown time is within 0.2 s of the clock at the median and 1.2 s at worst. |
+| `windows.mts` | `d0` to `d14` | 45 windows, 1522 s: 99 s out of order, 8 s twice, 119 s never shown. Off by 0.4 s at the median and 9.2 s at p90. |
+
+`windows.mts` gives the placement only the pictures the product has for each window. Before 2026-12-04 it
+gave it every picture in the dataset, which hid most misplacements in still scenes; do not compare
+with older numbers. `lag.mts`, `placement.mts` and `order.mts` still place whole datasets at once.
 
 Both counts include a few misread clocks (`d5` and `d11` have keyframe labels that are minutes off),
 and the two channels draw their clocks up to two seconds apart, so small steps are not all real.

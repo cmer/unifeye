@@ -4,9 +4,9 @@
  *
  * The base's stamps are the timeline: they follow the camera to within about a second and show every
  * hole in the recording. The high channel's stamps cannot be used as they are: on third-party cameras
- * the recorder's clock for that channel runs ahead of the camera, so a GOP's stamp is late by anything
- * from a second to half a minute (its lag). Measured on real footage (`scripts/adaptive-eval`), the
- * lag behaves like this: GOPs that follow on keep it or add the gap between their stamps; across a
+ * the recorder's clock for that channel can run ahead of the camera, so a GOP's stamp is late by
+ * anything up to half a minute (its lag; seen while the recorder was losing packets). Measured on real
+ * footage (`scripts/adaptive-eval`), the lag behaves like this: GOPs that follow on keep it or add the gap between their stamps; across a
  * stall (a few seconds without footage) it grows by about a quarter of the stall; and at about 32
  * seconds the recorder starts again near zero, after a hole of half a minute. What the stamps do say
  * for certain is the order of the GOPs and that no GOP was recorded after its stamp.
@@ -15,7 +15,10 @@
  * it with a search over the GOPs in order: a GOP either carries on from the one before (the lag grows
  * by the gap between their stamps) or starts again after a break, and each GOP is scored by how much
  * its keyframe looks like the base frame at the time that lag gives it, or by a fixed score where the
- * base has nothing. A run of GOPs is then one rigid piece, so a few clear pictures place all of it.
+ * base has nothing (never more than its own best match, or holes would draw in the GOPs of a still
+ * scene). A run of GOPs is then one rigid piece, so a few clear pictures place all of it.
+ * The search runs twice, first with the stamps taken to be on time: a recorder that keeps up stamps
+ * within a second, and only pictures that clearly say otherwise make it late.
  * `orderByTime` then walks both timelines: the high file over the base where both have the moment,
  * either one alone elsewhere.
  */
@@ -33,6 +36,16 @@ export interface LagSettings {
    * this to take the GOP, and one that looks less alike speaks against the GOP lying there.
    */
   absent: number;
+  /** A GOP whose keyframe matches no base frame within reach better than this is placed by its stamp and its neighbours alone. */
+  told: number;
+  /**
+   * Stamps running up to `onTimeSec` late are on time. That is what is assumed unless letting them run
+   * late scores better by at least `clear` over the whole stretch: two moments often look alike.
+   */
+  onTimeSec: number;
+  clear: number;
+  /** Cost per second of the first GOP's lag: only enough for the stamps to decide when the pictures don't. */
+  lean: number;
   /** Cost of a break between two GOPs whose stamps follow on from each other. */
   breakCost: number;
   /** A gap between stamps longer than this many seconds is a break for certain: the stream stalled. */
@@ -122,36 +135,52 @@ export function highTimes(gops: Gop[], stamps: number[], keyOf: (number | null)[
   const G = gops.length, n = Math.max(1, Math.round((s.maxSec - s.minSec) / s.stepSec) + 1);
   if (!G) return { times: [], lag: [], seen: [] };
   const lagOf = (i: number) => s.minSec + i * s.stepSec;
+  // The best each keyframe matches any base frame its lag could put it on. Scores depend on how much
+  // moves, so they only mean something against this: a hole never beats a GOP's own best match, and a
+  // GOP that matches nothing (a still scene, where scores are noise) says nothing about its time.
+  const best = keyOf.map((key, g) => {
+    let v = -Infinity;
+    if (key != null) for (let i = 0; i < n; i++) { const f = frameAt(stamps[g] - lagOf(i) * 1000); if (f != null) v = Math.max(v, like(key, f)); }
+    return v;
+  });
   const fitAt = (g: number, ms: number) => {
-    const key = keyOf[g], f = key == null ? null : frameAt(ms);
-    return f == null ? s.absent : like(key!, f);
+    if (best[g] <= s.told) return s.absent;
+    const f = frameAt(ms);
+    return f == null ? Math.min(s.absent, best[g]) : like(keyOf[g]!, f);
   };
   const score = (g: number, lagSec: number) => fitAt(g, stamps[g] - lagSec * 1000);
-  let V = Float64Array.from({ length: n }, (_, i) => score(0, lagOf(i)));
-  const from: Int32Array[] = [], carried: Uint8Array[] = [];
-  for (let g = 1; g < G; g++) {
-    // Seconds between the end of the GOP before (by its stamp) and this one's stamp.
-    const gap = (stamps[g] - stamps[g - 1]) / 1000 - gops[g - 1].len, shift = Math.round(gap / s.stepSec), lo = Math.floor(gap / s.stepSec + 1e-6), hi = Math.ceil(gap / s.stepSec - 1e-6);
-    const W = new Float64Array(n).fill(-Infinity), F = new Int32Array(n).fill(-1), C = new Uint8Array(n);
-    const breakCost = gap > s.stallSec || gap < -s.stepSec ? 0 : s.breakCost, expect = Math.max(0, gap) * s.grow;
-    for (let j = 0; j < n; j++) {
-      // Carrying on: the same clock, so the lag grows by the gap (to either step beside it, so that
-      // rounding to steps cannot add up along a run).
-      if (gap <= s.stallSec) for (const i0 of [j - lo, j - hi]) if (i0 >= 0 && i0 < n && V[i0] > W[j]) { W[j] = V[i0]; F[j] = i0; C[j] = 1; }
-      // A break: this GOP starts later than the one before ended, by at least one step.
-      for (let i = Math.max(0, j - shift + 1); i < n; i++) {
-        const off = (j - i) * s.stepSec - expect, stall = breakCost + (off < 0 ? -off * s.shrink : off * s.drift);
-        const v = V[i] - (lagOf(i) >= s.resetFromSec || gap >= s.pauseSec ? Math.min(stall, s.reset + s.drift * Math.abs(lagOf(j) - s.resetToSec)) : stall);
-        if (v > W[j]) { W[j] = v; F[j] = i; C[j] = 0; }
+  /** The best lags for every GOP, using only the first `top` steps of the search (on time: no lag grows across a stall). */
+  const solve = (top: number) => {
+    let V = Float64Array.from({ length: n }, (_, i) => (i < top ? score(0, lagOf(i)) - s.lean * Math.abs(lagOf(i)) : -Infinity));
+    const from: Int32Array[] = [], carried: Uint8Array[] = [];
+    for (let g = 1; g < G; g++) {
+      // Seconds between the end of the GOP before (by its stamp) and this one's stamp.
+      const gap = (stamps[g] - stamps[g - 1]) / 1000 - gops[g - 1].len, shift = Math.round(gap / s.stepSec), lo = Math.floor(gap / s.stepSec + 1e-6), hi = Math.ceil(gap / s.stepSec - 1e-6);
+      const W = new Float64Array(n).fill(-Infinity), F = new Int32Array(n).fill(-1), C = new Uint8Array(n);
+      const breakCost = gap > s.stallSec || gap < -s.stepSec ? 0 : s.breakCost, expect = top < n ? 0 : Math.max(0, gap) * s.grow;
+      for (let j = 0; j < top; j++) {
+        // Carrying on: the same clock, so the lag grows by the gap (to either step beside it, so that
+        // rounding to steps cannot add up along a run).
+        if (gap <= s.stallSec) for (const i0 of [j - lo, j - hi]) if (i0 >= 0 && i0 < n && V[i0] > W[j]) { W[j] = V[i0]; F[j] = i0; C[j] = 1; }
+        // A break: this GOP starts later than the one before ended, by at least one step.
+        for (let i = Math.max(0, j - shift + 1); i < n; i++) {
+          const off = (j - i) * s.stepSec - expect, stall = breakCost + (off < 0 ? -off * s.shrink : off * s.drift);
+          const v = V[i] - (lagOf(i) >= s.resetFromSec || gap >= s.pauseSec ? Math.min(stall, s.reset + s.drift * Math.abs(lagOf(j) - s.resetToSec)) : stall);
+          if (v > W[j]) { W[j] = v; F[j] = i; C[j] = 0; }
+        }
+        if (W[j] > -Infinity) W[j] += score(g, lagOf(j));
       }
-      if (W[j] > -Infinity) W[j] += score(g, lagOf(j));
+      V = W; from.push(F); carried.push(C);
     }
-    V = W; from.push(F); carried.push(C);
-  }
-  let j = 0;
-  for (let i = 1; i < n; i++) if (V[i] > V[j]) j = i;
-  const idx = new Array<number>(G), joins = new Array<boolean>(G).fill(false);
-  for (let g = G - 1; g >= 0; g--) { idx[g] = j; if (g) { joins[g] = carried[g - 1][j] === 1; j = from[g - 1][j]; } }
+    let j = 0;
+    for (let i = 1; i < n; i++) if (V[i] > V[j]) j = i;
+    const total = V[j];
+    const idx = new Array<number>(G), joins = new Array<boolean>(G).fill(false);
+    for (let g = G - 1; g >= 0; g--) { idx[g] = j; if (g) { joins[g] = carried[g - 1][j] === 1; j = from[g - 1][j]; } }
+    return { idx, joins, total };
+  };
+  const onTime = solve(Math.min(n, Math.round((s.onTimeSec - s.minSec) / s.stepSec) + 1)), free = solve(n);
+  const { idx, joins } = free.total > onTime.total + s.clear ? free : onTime;
 
   // Each run of GOPs that carry on is one rigid piece: nudge it to the frame that fits best, then lay
   // its GOPs end to end, never before the run before it ends.

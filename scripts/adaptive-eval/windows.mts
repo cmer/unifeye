@@ -12,7 +12,7 @@
  * Counted, in seconds of the camera's clock: shown out of order (after a later moment), shown twice,
  * recorded but never shown, and how far the time the player would show is from the clock.
  */
-import { highReachMs, placeStretch } from "@/server/media/placement";
+import { highReachMs, placeStretch, type Thumbs } from "@/server/media/placement";
 import { gopsOf, thumbnails } from "@/server/protect/ffmpeg";
 import { args, fmt, labels, settingsFrom, verbose } from "./dataset.mjs";
 
@@ -42,9 +42,17 @@ for (const d of sets) {
     const bk = pick(Ls, a, b), ck = pick(Ls, a - reach, b + reach), hk = pick(Hs, a, b + reach);
     if (!bk.length) continue;
     const sub = <T,>(xs: T[], ks: number[]) => ks.map((k) => xs[k]);
+    // Only the pictures the product has: the matching compares each file with its own usual picture,
+    // so frames from elsewhere in the dataset would make it look better than it is.
+    const seen = (f: Thumbs, g: { gops: { t: number; len: number }[] }, ks: number[]): Thumbs => {
+      const size = f.w * f.h, from = g.gops[ks[0]].t - 1e-3, to = endOf(g, ks) - 1e-3, is = f.t.flatMap((t, i) => (t >= from && t < to ? [i] : []));
+      const px = new Uint8Array(is.length * size);
+      is.forEach((i, k) => px.set(f.px.subarray(i * size, (i + 1) * size), k * size));
+      return { w: f.w, h: f.h, t: is.map((i) => f.t[i]), px };
+    };
     const endOf = (g: { gops: { t: number; len: number }[] }, ks: number[]) => { const x = g.gops[ks[ks.length - 1]]; return x.t + x.len; };
-    const base = { gops: sub(L.gops, bk), end: endOf(L, bk), segments: null, frames, stamps: sub(Ls, bk), context: { gops: sub(L.gops, ck), stamps: sub(Ls, ck), frames } };
-    const { entries } = hk.length > 1 ? placeStretch({ startMs: a, endMs: b }, base, { gops: sub(H.gops, hk), end: endOf(H, hk), segments: null, keys, stamps: sub(Hs, hk) }, settings) : placeStretch({ startMs: a, endMs: b }, base, undefined, settings);
+    const base = { gops: sub(L.gops, bk), end: endOf(L, bk), segments: null, frames: seen(frames, L, bk), stamps: sub(Ls, bk), context: { gops: sub(L.gops, ck), stamps: sub(Ls, ck), frames: seen(frames, L, ck) } };
+    const { entries } = hk.length > 1 ? placeStretch({ startMs: a, endMs: b }, base, { gops: sub(H.gops, hk), end: endOf(H, hk), segments: null, keys: seen(keys, H, hk), stamps: sub(Hs, hk) }, settings) : placeStretch({ startMs: a, endMs: b }, base, undefined, settings);
     n++; first = Math.min(first, a); last = Math.max(last, b);
     for (const e of entries) {
       if (e.lead) continue;

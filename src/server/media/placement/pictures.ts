@@ -50,7 +50,11 @@ function vectors(f: Thumbs, band: number): { whole: Float32Array[]; moving: Floa
       for (let k = 0; k < n; k++) hist[f.px[k * size + from + p]]++;
       let acc = 0, v = 0;
       while (v < 255 && acc + hist[v] < half) acc += hist[v++];
-      median[p] = v;
+      // An even number of frames has two middle values: halfway between, or in a file of two frames what
+      // moved in one would be taken for the usual picture.
+      let u = v;
+      if (acc + hist[v] === half) { u = v + 1; while (u < 255 && !hist[u]) u++; }
+      median[p] = (v + u) / 2;
     }
   }
   const unit = (x: Float32Array) => {

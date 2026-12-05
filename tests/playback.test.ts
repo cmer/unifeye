@@ -139,7 +139,7 @@ describe.skipIf(!hasFfmpeg)("adaptive playback windows", () => {
 
   it("places a window by the stamps when the recorder gives no segment list, and fetches it again later", async () => {
     // Earlier windows had their lists and stamps, so a missing list is a hiccup.
-    const t = ws + 241_000, start = ws + 240_000, saved = join(dir, "playback", `${cam}_${start}_full.v4.json`);
+    const t = ws + 241_000, start = ws + 240_000, saved = join(dir, "playback", `${cam}_${start}_full.v5.json`);
     const lists = vi.spyOn(f.adapter, "recordedSegments").mockResolvedValue(null);
     let hiccup;
     try { hiccup = await window(cam, t); } finally { lists.mockRestore(); }

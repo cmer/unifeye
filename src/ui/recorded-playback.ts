@@ -174,7 +174,7 @@ export interface Playback { key: string; cur: Cursor; seek: boolean; pending: bo
 /** A window as playback needs it: its key and its description. */
 export interface PlayWindow { key: string; info: Pick<WindowInfo, "entries" | "pending"> }
 
-/** Seconds after a seek within which the high-resolution order, once it arrives, starts again from the moment asked for. */
+/** How soon after a seek (ms shown) the high-resolution order, once it arrives, may start again from a moment only it has. */
 const SEEK_SWAP = 10_000;
 
 /** Playback started by a seek to wall-clock `ms` in window `w`. */
@@ -194,10 +194,10 @@ export function handOver(prev: { key: string; info: Pick<WindowInfo, "seams"> },
  * when this frame should do nothing.
  *
  * A window other than the one playing starts with a seek to `at.target`. When the high-resolution
- * order arrives (the window was `pending` and no longer is), playback shortly after a seek (a seek
- * not yet carried out, or less than 10 seconds shown from the moment asked for) starts again from
- * that moment, which may be one only the high-resolution file has; otherwise it carries on from where
- * the base file is. A frame of the window just handed over from does nothing: the player may still
+ * order arrives (the window was `pending` and no longer is), playback carries on from where the base
+ * file is, so nothing plays twice. It starts again from the moment asked for only when the seek is not
+ * yet carried out, or when only the high-resolution file has that moment and less than 10 seconds have
+ * been shown since. A frame of the window just handed over from does nothing: the player may still
  * run one before it has caught up with the hand-over, and it must not undo it.
  */
 export function stepPlayback(
@@ -207,8 +207,9 @@ export function stepPlayback(
   if (s && s.key !== w.key && s.from === w.key) return null;
   if (s?.key !== w.key) s = seekTo(w, at.target);
   else if (s.pending && !w.info.pending) {
-    const atSeek = s.cur.base != null || Math.abs(at.shown - at.target) < SEEK_SWAP;
-    s = { ...s, pending: false, cur: s.seek && atSeek ? cursorAt(w.info.entries, at.target) : cursorAtBase(w.info.entries, base.currentTime) };
+    const asked = w.info.entries[entryFor(w.info.entries, at.target).i];
+    const again = s.cur.base != null || (asked?.kind === "insert" && Math.abs(at.shown - at.target) < SEEK_SWAP);
+    s = { ...s, pending: false, cur: s.seek && again ? cursorAt(w.info.entries, at.target) : cursorAtBase(w.info.entries, base.currentTime) };
   }
   const step = stepEntries(base, high, w.info.entries, s.cur, o);
   return { s: { ...s, cur: step.cur }, step };
