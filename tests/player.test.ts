@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 import type { Entry } from "@/server/media/timeline";
 import { canHandOver, carryOnAt, cursorAt, cursorAtBase, handOver, positionAt, seekTo, shouldArm, skipped, stepEntries, stepPlayback, windowHoles, windowStart, type MediaPort, type Shown } from "@/ui/recorded-playback";
-import { cutHoles, DAY, fmtAgo, fmtSkipped, followPlayhead, MIN_SPAN, nearestEvent, nextZoomStop, panTimeline, playheadSide, tickTimes, timelineBounds, UNZOOMED, wheelPan, wheelZoom, zoomedView, zoomTimeline } from "@/ui/timeline";
+import { cutHoles, DAY, dayLabel, fmtAgo, fmtSkipped, followPlayhead, MIN_SPAN, nearestEvent, nextZoomStop, panTimeline, playheadSide, tickTimes, timelineBounds, UNZOOMED, wheelPan, wheelZoom, zoomedView, zoomTimeline } from "@/ui/timeline";
+import { daysToLoad } from "@/ui/timeline-days";
 import { dragTrim, MIN_CLIP, nearestEnd, panTrim, startTrim, TRIM_SPAN, typeTrim, viewFor, zoomTrim, type Trim } from "@/ui/trim";
 
 /** A <video> element as far as playback can see one. Moving it is instant. */
@@ -527,9 +528,57 @@ describe("sliding the timeline", () => {
     expect(followPlayhead(UNZOOMED)).toBe(UNZOOMED);
   });
 
+  it("slides past its home into earlier days, as far as the reach goes", () => {
+    const reach: [number, number] = [lo - 3 * DAY, hi];
+    const back = panTimeline(UNZOOMED, -DAY / 2, 20 * H, lo, hi, false, reach);
+    expect(back).toEqual({ span: DAY, start: lo - DAY / 2, free: true });
+    expect(zoomedView(back, 20 * H, lo, hi, false, reach)).toEqual([lo - DAY / 2, hi - DAY / 2]);
+    expect(panTimeline(back, -9 * DAY, 20 * H, lo, hi, false, reach).start).toBe(lo - 3 * DAY);
+    expect(panTimeline(UNZOOMED, DAY, 20 * H, lo, hi, false, reach)).toBe(UNZOOMED);
+    const z = panTimeline({ span: H, start: 5 * H }, -2 * DAY, 5.5 * H, lo, hi, false, reach);
+    expect(zoomedView(z, 5.5 * H, lo, hi, false, reach)).toEqual([5 * H - 2 * DAY, 6 * H - 2 * DAY]);
+  });
+
+  it("keeps a view outside its home while the playhead is in it, and goes home otherwise", () => {
+    const reach: [number, number] = [lo - 3 * DAY, hi];
+    const there = followPlayhead({ span: DAY, start: lo - DAY / 2, free: true }, lo - DAY / 2);
+    expect(zoomedView(there, lo - H, lo, hi, false, reach)).toEqual([lo - DAY / 2, hi - DAY / 2]);
+    expect(zoomedView(there, 20 * H, lo, hi, false, reach)).toEqual([lo, hi]);
+    expect(zoomedView(followPlayhead({ span: DAY, start: lo - DAY, free: true }), 3 * H, lo, hi, false, reach)).toEqual([lo, hi]);
+  });
+
+  it("zooms a view slid into an earlier day without pulling it home", () => {
+    const reach: [number, number] = [lo - 3 * DAY, hi];
+    const z = zoomTimeline({ span: DAY, start: lo - 2 * DAY, free: true }, 0.25, 0.5, 20 * H, lo, hi, false, reach);
+    expect(z).toEqual({ span: 6 * H, start: lo - 2 * DAY + 9 * H, free: true });
+  });
+
   it("tells which side the playhead is on", () => {
     expect(playheadSide(1, 2, 3)).toBe(-1);
     expect(playheadSide(2.5, 2, 3)).toBe(0);
     expect(playheadSide(4, 2, 3)).toBe(1);
+  });
+});
+
+describe("loading earlier days", () => {
+  const tz = "UTC", H = 3600_000, d0 = Date.UTC(2026, 11, 4), now = d0 + 15 * H;
+
+  it("loads the days a view reaches beyond what the timeline loaded itself", () => {
+    const covered: [number, number] = [now - DAY, now];
+    expect(daysToLoad(now - DAY, now, covered, 0, now, tz)).toEqual([]);
+    expect(daysToLoad(now - DAY - 2 * H, now - 2 * H, covered, 0, now, tz)).toEqual([d0 - DAY]);
+    expect(daysToLoad(d0 - 3 * DAY + H, d0 - 2 * DAY + 2 * H, covered, 0, now, tz)).toEqual([d0 - 3 * DAY, d0 - 2 * DAY]);
+  });
+
+  it("leaves out days before the oldest recording and after now", () => {
+    const covered: [number, number] = [d0 - 2 * DAY, d0 - DAY];
+    expect(daysToLoad(d0 - 5 * DAY, d0 + DAY, covered, d0 - 3 * DAY + H, now, tz)).toEqual([d0 - 3 * DAY, d0 - DAY, d0]);
+  });
+
+  it("names the days at midnight on the timeline", () => {
+    expect(dayLabel(d0, now, tz)).toBe("Today");
+    expect(dayLabel(d0 - DAY, now, tz)).toBe("Yesterday");
+    expect(dayLabel(d0 - 2 * DAY, now, tz)).toMatch(/Dec 2/);
+    expect(dayLabel(d0 + H, now, tz)).toBeNull();
   });
 });

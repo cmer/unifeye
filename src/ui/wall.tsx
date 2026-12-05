@@ -93,7 +93,9 @@ export function Wall({ viewId }: { viewId?: string }) {
   const shownIds = useMemo(() => shown.map((c) => c.id), [shown]);
   // Opening a camera from a rewound wall keeps the moment in the address (`at`), so coming back carries on from there.
   const [startAt] = useState(() => Number(loc.query.get("at")) || undefined);
-  const rw = useRewind({ playIds, shownIds, nearIds: near, W: me.limits.windowSeconds * 1000, preloadMs: me.limits.scrubPreloadMs, startAt });
+  /** The oldest recording among the cameras shown, so the rewind's timeline slides back that far. */
+  const recordedFrom = useMemo(() => { const xs = shown.flatMap((c) => (c.recordedFrom ? [c.recordedFrom] : [])); return xs.length ? Math.min(...xs) : null; }, [shown]);
+  const rw = useRewind({ playIds, shownIds, nearIds: near, W: me.limits.windowSeconds * 1000, preloadMs: me.limits.scrubPreloadMs, startAt, tz, recordedFrom });
   useEffect(() => { if (!loc.query.has("at")) return; const p = new URLSearchParams(loc.query); p.delete("at"); nav(`${loc.path}${p.size ? `?${p}` : ""}`, true); }, [loc, nav]);
   const open = (id: string) => {
     if (!past) { nav(`/camera/${id}`); return; }

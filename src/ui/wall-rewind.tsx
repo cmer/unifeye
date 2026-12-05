@@ -2,14 +2,16 @@
 import { ChevronLeft, ChevronRight, Pause, Play, RotateCcw, RotateCw, ZoomIn, ZoomOut } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
-import { api, dayBounds, EVENT_COLOR, EVENT_LABEL, fmtShort, fmtTime, type ActivityEvent } from "./api";
+import { api, EVENT_COLOR, EVENT_LABEL, fmtShort, fmtTime, type ActivityEvent } from "./api";
 import { windowStart } from "./recorded-playback";
 import { WindowWarmer } from "./scrub-still";
 import { useWarmTiles, warmTiles, warmWindows } from "./wall-warm";
-import { DAY, DOT_REACH_PX, fmtAgo, followPlayhead, MIN_SPAN, nearestEvent, nextZoomStop, panTimeline, playheadSide, tickTimes, UNZOOMED, wheelPan, wheelZoom, zoomedView, zoomTimeline, type Zoom } from "./timeline";
+import { DAY, dayLabel, DOT_REACH_PX, fmtAgo, followPlayhead, REACH_BACK, timelineBounds, MIN_SPAN, nearestEvent, nextZoomStop, panTimeline, playheadSide, tickTimes, UNZOOMED, wheelPan, wheelZoom, zoomedView, zoomTimeline, type Zoom } from "./timeline";
+import { daysToLoad, useEarlierDays } from "./timeline-days";
 import { labelDrag } from "./timeline-drag";
 
 type Range = [number, number];
+type Ranges = { ranges: Range[]; precision: "exact" | "bounds" };
 /** Spacing between timeline labels: the first that gives at most six across. */
 const TICKS = [60_000, 120_000, 300_000, 600_000, 900_000, 1800_000, 3600_000, 7200_000, 3 * 3600_000, 6 * 3600_000];
 /** A tile further than this from the others is moved back in step (at most once every `RESYNC_EVERY`). */
@@ -64,7 +66,7 @@ export interface TileHandlers {
  * the timeline, tiles show stills and nothing seeks until they let go. Tiles just off screen (`nearIds`)
  * are got ready ahead, so scrolling to them starts them at once (`wall-warm.ts`).
  */
-export function useRewind({ playIds, shownIds, nearIds, W, preloadMs, startAt }: { playIds: string[]; shownIds: string[]; nearIds: string[]; W: number; preloadMs: number; startAt?: number }) {
+export function useRewind({ playIds, shownIds, nearIds, W, preloadMs, startAt, tz, recordedFrom }: { playIds: string[]; shownIds: string[]; nearIds: string[]; W: number; preloadMs: number; startAt?: number; tz: string; recordedFrom: number | null }) {
   /** `startAt`: coming back to a wall that was rewound (see the wall's `at` address parameter). Otherwise a view just switched from may hand its rewind over. */
   const [carried] = useState(() => (startAt ? { at: startAt, playing: true, speed: 1 } : fromHandover()));
   const [open, setOpen] = useState(!!carried);
@@ -97,7 +99,7 @@ export function useRewind({ playIds, shownIds, nearIds, W, preloadMs, startAt }:
   };
   /** Pausing live holds the wall a few seconds back, as the player does. */
   const toggle = () => { if (live) { seek(now() - 6000); setPlaying(false); } else setPlaying((p) => !p); };
-  const close = () => { setOpen(false); setScrub(null); if (!live) seek(now()); };
+  const close = () => { setOpen(false); setScrub(null); setZoom(UNZOOMED); if (!live) seek(now()); };
 
   // Keep the wall in step: its time is the middle of the tiles' times, and a tile far from it is moved there.
   // Until a tile plays, and for tiles with nothing recorded, the time moves on by itself.
@@ -137,8 +139,8 @@ export function useRewind({ playIds, shownIds, nearIds, W, preloadMs, startAt }:
   const tileStart = (id: string) => (seekTo ? { key: `${seekTo.n}:${tileSeek[id]?.n ?? 0}`, ms: tileSeek[id]?.ms ?? seekTo.ms } : null);
 
   // ---- the timeline's data: when any camera on screen recorded, and what they saw ----
-  const [ranges, setRanges] = useState<Record<string, { ranges: Range[]; precision: "exact" | "bounds" }>>({});
-  const [events, setEvents] = useState<ActivityEvent[]>([]);
+  const [homeRanges, setRanges] = useState<Record<string, Ranges>>({});
+  const [homeEvents, setEvents] = useState<ActivityEvent[]>([]);
   const [refresh, setRefresh] = useState(0);
   const from = Math.floor((clock - DAY) / 3600_000) * 3600_000, idKey = shownIds.join(",");
   useEffect(() => {
@@ -151,6 +153,32 @@ export function useRewind({ playIds, shownIds, nearIds, W, preloadMs, startAt }:
     return () => { off = true; };
   }, [open, idKey, from, refresh]);
   useEffect(() => { if (!open) return; const i = setInterval(() => setRefresh((n) => n + 1), 180_000); return () => clearInterval(i); }, [open]);
+  // ---- the timeline's view: its home is the last 24 hours, or the day of an older playhead; it slides back to the oldest recording ----
+  /** How far the timeline is zoomed in, and where (see `zoomedView`). */
+  const [zoom, setZoom] = useState<Zoom>(UNZOOMED);
+  const { lo, hi } = timelineBounds(t, clock, false, tz);
+  const reach: [number, number] = [Math.min(lo, recordedFrom ?? clock - REACH_BACK), Math.max(hi, clock)];
+  const [va, vb] = zoomedView(zoom, t, lo, hi, live, reach);
+  // Slid back past the last 24 hours, the timeline loads those days too (see the player's).
+  const earlier = useEarlierDays(idKey, open && idKey ? daysToLoad(va - (zoom.free ? vb - va : 0), vb, [from, clock], reach[0], clock, tz) : [], (dFrom, dTo) => {
+    const list = idKey.split(","), keep = new Set(list);
+    return Promise.all([
+      Promise.all(list.map((id) => api<Ranges>(`/cameras/${id}/recordings?from=${dFrom}&to=${dTo}`).then((r) => [id, r] as const))).then(Object.fromEntries<Ranges>),
+      api<{ events: ActivityEvent[] }>(`/events?from=${dFrom}&to=${dTo}&limit=1000`).then((r) => r.events.filter((e) => keep.has(e.cameraId))),
+    ]);
+  }, tz);
+  const ranges = useMemo(() => {
+    const days = Object.values(earlier);
+    if (!days.length) return homeRanges;
+    return Object.fromEntries(Object.entries(homeRanges).map(([id, r]): [string, Ranges] => [id, {
+      ranges: mergeRanges([r.ranges, ...days.map(([d]) => d[id]?.ranges ?? [])]),
+      precision: r.precision === "exact" && days.every(([d]) => d[id]?.precision !== "bounds") ? "exact" : "bounds",
+    }]));
+  }, [homeRanges, earlier]);
+  const events = useMemo(() => {
+    const days = Object.values(earlier);
+    return days.length ? [...new Map([...days.flatMap(([, e]) => e), ...homeEvents].map((e) => [e.id, e])).values()] : homeEvents;
+  }, [homeEvents, earlier]);
   const union = useMemo(() => mergeRanges(Object.values(ranges).map((r) => r.ranges)), [ranges]);
   const exact = Object.values(ranges).every((r) => r.precision === "exact");
   /** Whether a camera recorded at `ms`, as far as the timeline knows (see the player's `recorded`). */
@@ -182,7 +210,7 @@ export function useRewind({ playIds, shownIds, nearIds, W, preloadMs, startAt }:
   const stillAt = (id: string) => (scrub && (dragging || (!started.has(id) && !missing[id])) ? scrub.ms : null);
   const stillGap = Math.max(250, Math.round((1000 * Math.max(1, shownIds.length)) / WALL_STILLS_PER_SECOND));
 
-  return { open, setOpen, close, live, clock, t, seek, toggle, playing, setPlaying, speed, setSpeed, tile, tileStart, missing, union, exact, events, recorded,
+  return { open, setOpen, close, live, clock, t, seek, zoom, setZoom, lo, hi, reach, toggle, playing, setPlaying, speed, setSpeed, tile, tileStart, missing, union, exact, events, recorded,
     scrub, dragging, startScrub, scrubTo, endScrub, stillAt, stillGap, pt: dragging ? scrub.ms : t };
 }
 export type RewindState = ReturnType<typeof useRewind>;
@@ -193,21 +221,19 @@ export type RewindState = ReturnType<typeof useRewind>;
  */
 export function RewindBar({ rw, tz, prerollMs, dock, tools }: { rw: RewindState; tz: string; prerollMs: number; dock: React.ReactNode; tools: React.ReactNode }) {
   const { clock, t, pt, live, dragging, scrub } = rw;
-  /** How far the timeline is zoomed in, and where (see `zoomedView`). */
-  const [zoom, setZoom] = useState<Zoom>(UNZOOMED);
+  const { zoom, setZoom, lo, hi, reach } = rw;
   const tl = useRef<HTMLDivElement>(null), strip = useRef<HTMLDivElement>(null);
   /** The event dot under the mouse, which clicking jumps to. */
   const [hoverDot, setHoverDot] = useState<ActivityEvent | null>(null);
   /** Pressed on an event dot: where the press began, so a little wobble before letting go still lands on the event. */
   const pressedDot = useRef<number | null>(null);
-  const lo = clock - DAY, hi = clock;
   /** The buttons zoom to the next stop in (1) or out (-1), around the playhead (see `nextZoomStop`). */
   const zoomBy = (d: 1 | -1) => setZoom((z) => {
-    const [a0, b0] = zoomedView(z, t, lo, hi, live), to = nextZoomStop(b0 - a0, d, DAY);
-    return zoomTimeline(z, to / (b0 - a0), undefined, t, lo, hi, live);
+    const [a0, b0] = zoomedView(z, t, lo, hi, live, reach), to = nextZoomStop(b0 - a0, d, hi - lo);
+    return zoomTimeline(z, to / (b0 - a0), undefined, t, lo, hi, live, reach);
   });
   /** Slides the zoomed timeline by `frac` of its width (positive is later). */
-  const panBy = (frac: number) => setZoom((z) => { const [a0, b0] = zoomedView(z, t, lo, hi, live); return panTimeline(z, frac * (b0 - a0), t, lo, hi, live); });
+  const panBy = (frac: number) => setZoom((z) => { const [a0, b0] = zoomedView(z, t, lo, hi, live, reach); return panTimeline(z, frac * (b0 - a0), t, lo, hi, live, reach); });
   // The wheel or a pinch zooms the timeline smoothly around the pointer; a sideways swipe, or Shift with the
   // wheel, slides it. A native listener, so the page doesn't scroll or zoom.
   useEffect(() => {
@@ -216,20 +242,21 @@ export function RewindBar({ rw, tz, prerollMs, dock, tools }: { rw: RewindState;
     const wheel = (e: WheelEvent) => {
       e.preventDefault();
       const r = el.getBoundingClientRect(), factor = wheelZoom(e);
-      if (factor !== null) setZoom((z) => zoomTimeline(z, factor, Math.min(Math.max((e.clientX - r.left) / r.width, 0), 1), t, lo, hi, live));
+      if (factor !== null) setZoom((z) => zoomTimeline(z, factor, Math.min(Math.max((e.clientX - r.left) / r.width, 0), 1), t, lo, hi, live, reach));
       else { const px = wheelPan(e); if (px) panBy(px / r.width); }
     };
     el.addEventListener("wheel", wheel, { passive: false });
     return () => el.removeEventListener("wheel", wheel);
   });
   // Zoomed in, the timeline shows a stretch around the playhead (see `zoomedView`).
-  const [a, b] = zoomedView(zoom, t, lo, hi, live);
-  if (b - a < hi - lo && a !== zoom.start) setZoom({ ...zoom, span: b - a, start: a });
-  const zoomed = b - a < hi - lo;
+  const [a, b] = zoomedView(zoom, t, lo, hi, live, reach);
+  if ((zoom.free || b - a < hi - lo) && a !== zoom.start) setZoom({ ...zoom, span: b - a, start: a });
+  /** Whether there's anywhere to slide the timeline to. */
+  const slides = reach[1] - reach[0] > b - a + 1;
   const step = TICKS.find((s) => (b - a) / s <= 6) ?? TICKS[TICKS.length - 1];
-  const toNow = b >= clock - 2000, today = dayBounds(clock, tz)[0];
+  const toNow = b >= clock - 2000;
   // Moved away from the playhead, a chip at that edge leads back to it. Arrows slide the view while there's more on either side.
-  const more: [boolean, boolean] = [a > lo + 1, !toNow && b < hi - 1];
+  const more: [boolean, boolean] = [a > reach[0] + 1, !toNow && b < reach[1] - 1];
   const ticks = tickTimes(a, b, step, tz).filter((m) => (!toNow || (b - m) / (b - a) > 0.08) && !(more[0] && (m - a) / (b - a) < 0.06) && !(more[1] && (b - m) / (b - a) < 0.06));
   const pct = (ms: number) => `${Math.min(100, Math.max(0, ((ms - a) / (b - a)) * 100))}%`;
   const at = (el: HTMLElement, x: number) => { const r = el.getBoundingClientRect(); return a + Math.min(1, Math.max(0, (x - r.left) / r.width)) * (b - a); };
@@ -238,7 +265,7 @@ export function RewindBar({ rw, tz, prerollMs, dock, tools }: { rw: RewindState;
   const side = playheadSide(showLive ? clock : pt, a, b + 2000 * +showLive);
   /** Letting go on the timeline puts the playhead inside the view, which then follows it again. */
   const endScrub = () => { if (dragging) setZoom((z) => followPlayhead(z, a)); rw.endScrub(); };
-  const labels = labelDrag((fr) => { if (zoomed) panBy(fr); }, (el, x) => { const ms = at(el, x); setZoom((z) => followPlayhead(z, a)); rw.seek(ms); });
+  const labels = labelDrag((fr) => { if (slides) panBy(fr); }, (el, x) => { const ms = at(el, x); setZoom((z) => followPlayhead(z, a)); rw.seek(ms); });
   const ghost = "text-foreground";
   const f = (pt - a) / (b - a);
   const shown = rw.events.filter((e) => e.startMs > a && e.startMs < b);
@@ -276,7 +303,7 @@ export function RewindBar({ rw, tz, prerollMs, dock, tools }: { rw: RewindState;
         </button>}
         {dragging && <span className={`pointer-events-none absolute bottom-8 rounded-md bg-foreground px-2 py-0.5 text-sm font-semibold whitespace-nowrap text-background tabular-nums shadow ${f < 0.06 ? "" : f > 0.94 ? "-translate-x-full" : "-translate-x-1/2"}`} style={{ left: pct(pt) }}>{toLive ? "Live" : fmtTime(pt, tz)}</span>}
       </div>
-      <div className={`relative h-4 touch-none text-[11px] text-muted-foreground select-none ${zoomed ? "cursor-grab active:cursor-grabbing" : "cursor-pointer"}`} {...labels}>{ticks.map((m) => { const g = (m - a) / (b - a); return <span key={m} className={`absolute top-0 whitespace-nowrap ${g < 0.04 ? "" : g > 0.96 ? "-translate-x-full" : "-translate-x-1/2"} ${m === today ? "font-semibold text-foreground" : ""}`} style={{ left: pct(m) }}>{m === today ? "Today" : fmtShort(m, tz)}</span>; })}
+      <div className={`relative h-4 touch-none text-[11px] text-muted-foreground select-none ${slides ? "cursor-grab active:cursor-grabbing" : "cursor-pointer"}`} {...labels}>{ticks.map((m) => { const g = (m - a) / (b - a), day = dayLabel(m, clock, tz); return <span key={m} className={`absolute top-0 whitespace-nowrap ${g < 0.04 ? "" : g > 0.96 ? "-translate-x-full" : "-translate-x-1/2"} ${day ? "font-semibold text-foreground" : ""}`} style={{ left: pct(m) }}>{day ?? fmtShort(m, tz)}</span>; })}
         {toNow && (live ? <span className="absolute top-0 right-0 font-semibold text-red-500">Now</span>
           : <button type="button" className="pointer-events-auto absolute -top-1 -right-2 cursor-pointer rounded px-2 py-1 font-semibold text-red-500 hover:text-red-400" onClick={rw.close}>Now</button>)}
         {more[0] && <button type="button" aria-label="Earlier" title="Earlier" className="absolute -top-1 -left-1.5 cursor-pointer rounded p-1 hover:bg-accent hover:text-foreground" onClick={() => panBy(-0.8)}><ChevronLeft className="size-3.5" /></button>}

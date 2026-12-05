@@ -1,6 +1,8 @@
-import { dayBounds } from "./api";
+import { dayBounds, fmtDay } from "./api";
 
 export const DAY = 24 * 3600_000;
+/** How far back a timeline slides when the recorder doesn't say when a camera's footage starts. */
+export const REACH_BACK = 30 * DAY;
 
 /**
  * The stretch of time the unzoomed timeline covers. Normally the last 24 hours, ending now, so live
@@ -18,6 +20,13 @@ export function tickTimes(a: number, b: number, step: number, tz: string): numbe
   const base = dayBounds(a, tz)[0], out: number[] = [];
   for (let m = base + Math.ceil((a - base) / step) * step; m <= b; m += step) out.push(m);
   return out;
+}
+
+/** What a timeline label at midnight reads: "Today", "Yesterday" or the date. Null for any other time. */
+export function dayLabel(m: number, clock: number, tz: string): string | null {
+  if (dayBounds(m, tz)[0] !== m) return null;
+  const today = dayBounds(clock, tz)[0];
+  return m === today ? "Today" : m === dayBounds(today - 1, tz)[0] ? "Yesterday" : fmtDay(m, tz);
 }
 
 /** "5 hr 12 min ago", for a moment within the last two days; null otherwise. */
@@ -98,48 +107,51 @@ export type Zoom = { span: number; start: number | null; free?: boolean };
 export const UNZOOMED: Zoom = { span: Infinity, start: null };
 
 /**
- * The stretch of `[lo, hi]` a timeline at `z` shows. Zoomed in, it holds still while the playhead `t`
- * is inside it, so clicks and drags land where aimed, and re-centres when the playhead leaves (live
- * sits near the right edge). Moved by the viewer, it holds still wherever the playhead is.
+ * The stretch a timeline at `z` shows. `[lo, hi]` is its home, what it shows unzoomed and the widest it
+ * gets; `reach` is how far it can be slid (the oldest recording to now), home by default. Zoomed in, it
+ * holds still while the playhead `t` is inside it, so clicks and drags land where aimed, and re-centres
+ * within home when the playhead leaves (live sits near the right edge). Slid by the viewer, it holds
+ * still wherever the playhead is.
  */
-export function zoomedView(z: Zoom, t: number, lo: number, hi: number, live: boolean): [number, number] {
-  const span = Math.min(z.span, hi - lo), s = z.start;
-  if (span >= hi - lo) return [lo, hi];
-  if (z.free && s !== null) { const a = clamp(s, lo, hi - span); return [a, a + span]; }
-  const fits = s !== null && s >= lo && s + span <= hi && t >= s && t <= s + span;
-  const a = fits ? s : clamp(t - span * (live ? 0.9 : 0.5), lo, hi - span);
+export function zoomedView(z: Zoom, t: number, lo: number, hi: number, live: boolean, reach: [number, number] = [lo, hi]): [number, number] {
+  const span = Math.min(z.span, hi - lo), s = z.start, [r0, r1] = reach;
+  if (s === null && span >= hi - lo) return [lo, hi];
+  if (z.free && s !== null) { const a = clamp(s, r0, Math.max(r0, r1 - span)); return [a, a + span]; }
+  const fits = s !== null && s >= r0 && s + span <= r1 && t >= s && t <= s + span;
+  if (fits) return [s, s + span];
+  const a = clamp(t - span * (live ? 0.9 : 0.5), lo, hi - span);
   return [a, a + span];
 }
 
 /**
  * Zooms by `factor` (above 1 widens), keeping the moment at `frac` of the width in place, or the
  * playhead when `frac` is undefined (the buttons and keys). The playhead never leaves the view, so the
- * zoom drifts towards it when the pointer is far from it. A view the viewer moved away from the
+ * zoom drifts towards it when the pointer is far from it. A view the viewer slid away from the
  * playhead stays where it is: it zooms around the pointer, or its middle.
  */
-export function zoomTimeline(z: Zoom, factor: number, frac: number | undefined, t: number, lo: number, hi: number, live: boolean): Zoom {
-  const [a, b] = zoomedView(z, t, lo, hi, live), full = hi - lo;
+export function zoomTimeline(z: Zoom, factor: number, frac: number | undefined, t: number, lo: number, hi: number, live: boolean, reach: [number, number] = [lo, hi]): Zoom {
+  const [a, b] = zoomedView(z, t, lo, hi, live, reach), full = hi - lo, [r0, r1] = reach;
   const span = clamp((b - a) * factor, Math.min(MIN_SPAN, full), full);
-  if (span >= full) return UNZOOMED;
   const away = !!z.free && (t < a || t > b);
+  if (span >= full && !away) return UNZOOMED;
   const f = frac ?? (away ? 0.5 : clamp((t - a) / (b - a), 0, 1)), at = a + f * (b - a);
-  const s = clamp(away ? at - f * span : clamp(at - f * span, t - span, t), lo, hi - span);
+  const s = clamp(away ? at - f * span : clamp(at - f * span, t - span, t), r0, Math.max(r0, r1 - span));
   return z.free ? { span, start: s, free: true } : { span, start: s };
 }
 
 /**
- * Moves a zoomed timeline `by` milliseconds (positive is later), stopping at `lo` and `hi`. The view
- * then stays put, wherever the playhead is, until `followPlayhead`. Does nothing unzoomed.
+ * Slides a timeline `by` milliseconds (positive is later), within `reach`. The view then stays put,
+ * wherever the playhead is, until `followPlayhead`.
  */
-export function panTimeline(z: Zoom, by: number, t: number, lo: number, hi: number, live: boolean): Zoom {
-  const [a, b] = zoomedView(z, t, lo, hi, live);
-  if (b - a >= hi - lo) return z;
-  return { span: b - a, start: clamp(a + by, lo, hi - (b - a)), free: true };
+export function panTimeline(z: Zoom, by: number, t: number, lo: number, hi: number, live: boolean, reach: [number, number] = [lo, hi]): Zoom {
+  const [a, b] = zoomedView(z, t, lo, hi, live, reach), [r0, r1] = reach;
+  const s = clamp(a + by, r0, Math.max(r0, r1 - (b - a)));
+  return s === a ? z : { span: b - a, start: s, free: true };
 }
 
 /**
- * Hands a zoomed timeline back to the playhead: re-centred on it (`start` null), or kept where it is
- * when the playhead was just put inside it (`start`, the view's current start).
+ * Hands a slid timeline back to the playhead: re-centred on it within home (`start` null), or kept
+ * where it is when the playhead was just put inside it (`start`, the view's current start).
  */
 export const followPlayhead = (z: Zoom, start: number | null = null): Zoom => (z.span === Infinity ? z : { span: z.span, start });
 

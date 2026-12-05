@@ -87,7 +87,7 @@ function rateUsage(key: string) {
  */
 const clientIp = (req: Request) => (req.headers.get("x-forwarded-for") ?? "").split(",").map((a) => a.trim()).filter(Boolean).pop() || "local";
 
-const camDto = (c: CameraInfo) => ({ id: c.id, name: c.name, tags: c.tags, missing: c.missing, online: !c.missing && c.meta.online === true, eventTypes: (c.meta.eventTypes as string[] | undefined) ?? [], hasLive: Array.isArray(c.meta.streams) && c.meta.streams.length > 0 });
+const camDto = (c: CameraInfo) => ({ id: c.id, name: c.name, tags: c.tags, missing: c.missing, online: !c.missing && c.meta.online === true, eventTypes: (c.meta.eventTypes as string[] | undefined) ?? [], hasLive: Array.isArray(c.meta.streams) && c.meta.streams.length > 0, recordedFrom: typeof c.meta.recordingStartMs === "number" ? c.meta.recordingStartMs : null });
 
 /**
  * Builds the actor from the server-side session. Nothing the client sends (user id, role, camera
