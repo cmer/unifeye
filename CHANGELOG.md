@@ -1,5 +1,10 @@
 # CHANGELOG
 
+## 1.7.1 - 2026-12-06
+
+### Fixed
+- The timeline no longer shows "No recording" for times a camera did record.
+
 ## 1.7.0 - 2026-12-04
 
 ### Added
