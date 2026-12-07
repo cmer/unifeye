@@ -255,10 +255,12 @@ export class UnifiProtectAdapter implements ProtectAdapter {
    * a minute (see `placement/stamped.ts`), so its segments are taken to start that much earlier: a
    * gap listed here is one where neither channel has anything. Without the lists, only the outer
    * limits are known. Answers are kept for a minute, since the timeline and the wall ask often.
+   * The camera's `recordingEnd` is not one of those limits: the recorder can leave it hours or days
+   * behind while it goes on recording, and cutting the lists off there hid footage that plays.
    */
   async recordingRanges(id: string, fromMs: number, toMs: number): Promise<RecordingRanges> {
     const cam = (await this.listCameras()).find((x) => x.protectId === id);
-    const a = Math.max(fromMs, cam?.recordingStartMs ?? Infinity), b = Math.min(toMs, cam?.recordingEndMs ?? Date.now(), Date.now());
+    const a = Math.max(fromMs, cam?.recordingStartMs ?? Infinity), b = Math.min(toMs, Date.now());
     const bounds: RecordingRanges = { ranges: a < b ? [[a, b]] : [], precision: "bounds" };
     if (!(a < b)) return bounds;
     const key = `${id}:${Math.floor(a / 60_000)}:${Math.floor(b / 60_000)}`, hit = this.rangeCache.get(key);
