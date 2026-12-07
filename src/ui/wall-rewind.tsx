@@ -2,7 +2,7 @@
 import { ChevronLeft, ChevronRight, Pause, Play, RotateCcw, RotateCw, ZoomIn, ZoomOut } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
-import { api, EVENT_COLOR, EVENT_LABEL, fmtShort, fmtTime, type ActivityEvent } from "./api";
+import { api, EVENT_COLOR, eventTitle, fmtShort, fmtTime, type ActivityEvent } from "./api";
 import { windowStart } from "./recorded-playback";
 import { WindowWarmer } from "./scrub-still";
 import { useWarmTiles, warmTiles, warmWindows } from "./wall-warm";
@@ -295,7 +295,7 @@ export function RewindBar({ rw, tz, prerollMs, dock, tools }: { rw: RewindState;
           {rw.union.map(([s, e], i) => e > a && s < b ? <i key={i} className={`absolute inset-y-0 ${rw.exact ? "bg-foreground/70" : "bg-foreground/45"}`} style={{ left: pct(s), right: `calc(100% - ${pct(e)})` }} /> : null)}
         </div>
         {shown.map((e) => <i key={e.id} className={`pointer-events-none absolute bottom-[17px] size-1.5 -translate-x-1/2 rounded-full transition-transform ${hoverDot?.id === e.id ? "z-10 scale-[2] shadow-[0_0_0_1.5px_var(--background)]" : ""}`} style={{ left: pct(e.startMs), background: EVENT_COLOR[e.type] ?? "#a3a3a3" }} />)}
-        {hoverDot && !dragging && <span className={`pointer-events-none absolute bottom-8 rounded-md border bg-popover px-2 py-0.5 text-xs whitespace-nowrap text-popover-foreground tabular-nums shadow ${hf < 0.06 ? "" : hf > 0.94 ? "-translate-x-full" : "-translate-x-1/2"}`} style={{ left: pct(hoverDot.startMs) }}><span className="font-semibold">{EVENT_LABEL[hoverDot.type] ?? hoverDot.type}</span> · {hoverDot.cameraName} · {fmtTime(hoverDot.startMs, tz)}</span>}
+        {hoverDot && !dragging && <span className={`pointer-events-none absolute bottom-8 rounded-md border bg-popover px-2 py-0.5 text-xs whitespace-nowrap text-popover-foreground tabular-nums shadow ${hf < 0.06 ? "" : hf > 0.94 ? "-translate-x-full" : "-translate-x-1/2"}`} style={{ left: pct(hoverDot.startMs) }}><span className="font-semibold">{eventTitle(hoverDot)}</span> · {hoverDot.cameraName} · {fmtTime(hoverDot.startMs, tz)}</span>}
         {side === 0 && <i className={`pointer-events-none absolute bottom-[3px] size-[15px] -translate-x-1/2 rounded-full ${showLive ? "live-dot bg-red-500" : "bg-foreground shadow-[0_0_0_4px_color-mix(in_oklab,var(--foreground)_25%,transparent)]"}`} style={{ left: pct(pt) }} />}
         {side !== 0 && <button type="button" title="Back to where you're watching" className={`absolute bottom-0 flex h-[21px] cursor-pointer items-center gap-0.5 rounded-full px-1.5 text-[11px] font-semibold whitespace-nowrap tabular-nums shadow ${side < 0 ? "left-0" : "right-0"} ${showLive ? "bg-red-500 text-white hover:bg-red-400" : "bg-foreground text-background hover:bg-foreground/85"}`}
           onPointerDown={(e) => e.stopPropagation()} onClick={() => setZoom((z) => followPlayhead(z))}>

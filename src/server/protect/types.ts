@@ -3,8 +3,35 @@
  * there is no method that changes camera settings, recordings, retention, events or Protect users.
  * `mock.ts` and `unifi.ts` both implement it, so the application never knows which one it has.
  */
-export type EventType = "motion" | "person" | "vehicle" | "package" | "animal" | "ring" | "licensePlate" | "audio" | "other";
-export const EVENT_TYPES: EventType[] = ["motion", "person", "vehicle", "package", "animal", "ring", "licensePlate", "audio", "other"];
+export type EventType =
+  | "motion" | "person" | "vehicle" | "package" | "animal" | "face" | "licensePlate" | "ring" | "loiter"
+  | "siren" | "smokeAlarm" | "coAlarm" | "glassBreak" | "burglarAlarm" | "babyCry" | "bark" | "speech" | "carHorn"
+  /** A sound the recorder named in a way Unifeye does not know. As a filter: any sound. */
+  | "audio"
+  | "other";
+/**
+ * Every type, most telling first. An event's main type is the first of its types in this order, so
+ * an alarm wins over a person, and a person over the lingering that goes with it.
+ */
+export const EVENT_TYPES: EventType[] = [
+  "ring", "smokeAlarm", "coAlarm", "glassBreak", "burglarAlarm", "siren", "licensePlate", "face", "package", "person", "vehicle", "animal",
+  "babyCry", "bark", "speech", "carHorn", "audio", "loiter", "motion", "other",
+];
+/** The kinds of sound, plus `audio` for one the recorder named in a way Unifeye does not know. */
+export const SOUND_TYPES: EventType[] = ["siren", "smokeAlarm", "coAlarm", "glassBreak", "burglarAlarm", "babyCry", "bark", "speech", "carHorn", "audio"];
+const RANK = new Map(EVENT_TYPES.map((t, i) => [t, i]));
+/** An event's types without repeats, most telling first; `other` when there are none. */
+export function eventKinds(types: Iterable<EventType>): { type: EventType; types: EventType[] } {
+  const list = [...new Set(types)].sort((a, b) => RANK.get(a)! - RANK.get(b)!);
+  if (!list.length) list.push("other");
+  return { type: list[0], types: list };
+}
+/** Whether an event with these types passes a filter. `audio` in the filter stands for any sound. */
+export function eventMatches(types: EventType[], wanted: EventType[] | undefined): boolean {
+  if (!wanted?.length) return true;
+  const want = new Set(wanted.includes("audio") ? [...wanted, ...SOUND_TYPES] : wanted);
+  return types.some((t) => want.has(t));
+}
 
 export interface ProtectCamera {
   protectId: string;
@@ -30,7 +57,10 @@ export type DirectCheck =
 export interface ProtectEvent {
   id: string;
   protectCameraId: string;
+  /** The main type: the first of `types`. */
   type: EventType;
+  /** Everything the recorder detected in this event, most telling first. Never empty. */
+  types: EventType[];
   startMs: number;
   endMs: number | null;
   hasThumbnail: boolean;

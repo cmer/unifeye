@@ -7,7 +7,7 @@ import { badRequest, HttpError, notFound } from "./util";
 /** Most events returned for a single camera, enough for a busy day on the player's timeline. */
 export const MAX_ONE_CAMERA = 1000;
 
-export interface EventDto { id: string; cameraId: string; cameraName: string; type: EventType; startMs: number; endMs: number | null; hasThumbnail: boolean }
+export interface EventDto { id: string; cameraId: string; cameraName: string; type: EventType; types: EventType[]; startMs: number; endMs: number | null; hasThumbnail: boolean }
 
 /**
  * Motion and detection events, read from Protect and filtered by camera permission before anything
@@ -20,7 +20,7 @@ export class Events {
 
   private dto(e: ProtectEvent, cams: Map<string, CameraInfo>): EventDto | null {
     const c = cams.get(e.protectCameraId);
-    return c ? { id: e.id, cameraId: c.id, cameraName: c.name, type: e.type, startMs: e.startMs, endMs: e.endMs, hasThumbnail: e.hasThumbnail } : null;
+    return c ? { id: e.id, cameraId: c.id, cameraName: c.name, type: e.type, types: e.types, startMs: e.startMs, endMs: e.endMs, hasThumbnail: e.hasThumbnail } : null;
   }
   private byProtectId(userId: string) {
     return new Map(this.policy.cameras(userId).filter((c) => c.nvrId === this.adapter().nvrId).map((c) => [c.protectId, c]));

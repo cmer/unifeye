@@ -2,11 +2,13 @@
 import { Bell, Lock, WifiOff } from "lucide-react";
 import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
-import { api, EVENT_COLOR, EVENT_LABEL, fmtDay, fmtShort, mediaUrl, type ActivityEvent, type Camera } from "./api";
+import { api, EVENT_COLOR, EVENT_LABEL, eventMatches, eventTitle, fmtDay, fmtShort, mediaUrl, type ActivityEvent, type Camera } from "./api";
 import { Empty, fail, Page, PageHeader, Select, useApp } from "./app";
 
 const RANGES: [number, string][] = [[1, "Last hour"], [6, "Last 6 hours"], [24, "Last 24 hours"], [72, "Last 3 days"], [168, "Last 7 days"]];
-const ALL_TYPES = ["motion", "person", "vehicle", "package", "animal", "ring", "licensePlate", "audio"];
+/** The filter's choices, in the order shown. A camera that can't detect one leaves it out. */
+const SEEN = ["motion", "person", "face", "vehicle", "licensePlate", "package", "animal", "loiter", "ring"];
+const HEARD = ["audio", "smokeAlarm", "coAlarm", "glassBreak", "burglarAlarm", "siren", "babyCry", "bark", "speech", "carHorn"];
 
 /** Motion and detections from the cameras this person may see. Clicking one opens the recording a few seconds earlier. */
 export function Activity() {
@@ -29,7 +31,7 @@ export function Activity() {
     const es = new EventSource(mediaUrl("/api/events/stream"));
     es.addEventListener("activity", (m) => {
       const e = JSON.parse((m as MessageEvent).data) as ActivityEvent;
-      if ((cam && e.cameraId !== cam) || (type && e.type !== type)) return;
+      if ((cam && e.cameraId !== cam) || !eventMatches(e, type)) return;
       setRes((r) => (r && !r.events.some((x) => x.id === e.id) ? { ...r, events: [e, ...r.events] } : r));
     });
     es.addEventListener("ended", () => es.close());
@@ -44,7 +46,10 @@ export function Activity() {
         <Select aria-label="Time range" value={hours} onChange={(e) => { setHours(Number(e.target.value)); setLimit(48); }}>{RANGES.map(([h, l]) => <option key={h} value={h}>{l}</option>)}</Select>
         <Select aria-label="Kind of activity" value={type} onChange={(e) => { setType(e.target.value); setLimit(48); }}>
           <option value="">All activity</option>
-          {ALL_TYPES.map((t) => <option key={t} value={t} disabled={!supported.includes(t)}>{EVENT_LABEL[t]}{supported.includes(t) ? "" : " (not available)"}</option>)}
+          {[["Seen", SEEN], ["Heard", HEARD]].map(([label, list]) => {
+            const shown = (list as string[]).filter((t) => supported.includes(t) || t === type);
+            return shown.length ? <optgroup key={label as string} label={label as string}>{shown.map((t) => <option key={t} value={t}>{t === "audio" ? "Any sound" : EVENT_LABEL[t]}</option>)}</optgroup> : null;
+          })}
         </Select>
       </PageHeader>
       {down ? <Empty icon={<WifiOff />} title="Activity unavailable">Try again in a moment.</Empty>
@@ -59,7 +64,7 @@ export function Activity() {
                     <img alt="" loading="lazy" src={mediaUrl(e.hasThumbnail ? `/api/events/${encodeURIComponent(e.id)}/thumbnail` : `/api/cameras/${e.cameraId}/snapshot?w=480&at=${e.startMs}`)} className="size-full object-cover" onError={(ev) => { ev.currentTarget.style.visibility = "hidden"; }} />
                     <i className="absolute top-2 left-2 size-2 rounded-full ring-2 ring-black/40" style={{ background: EVENT_COLOR[e.type] }} />
                   </div>
-                  <div className="grid px-3 pt-2 pb-2.5"><b className="text-sm font-medium">{EVENT_LABEL[e.type] ?? "Activity"}</b><span className="truncate text-xs text-muted-foreground">{e.cameraName} · {fmtDay(e.startMs, tz)}, {fmtShort(e.startMs, tz)}</span></div>
+                  <div className="grid px-3 pt-2 pb-2.5"><b className="truncate text-sm font-medium">{eventTitle(e)}</b><span className="truncate text-xs text-muted-foreground">{e.cameraName} · {fmtDay(e.startMs, tz)}, {fmtShort(e.startMs, tz)}</span></div>
                 </button>
               ))}
             </div>
