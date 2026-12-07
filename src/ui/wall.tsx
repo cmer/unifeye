@@ -98,7 +98,7 @@ export function Wall({ viewId }: { viewId?: string }) {
   const rw = useRewind({ playIds, shownIds, nearIds: near, W: me.limits.windowSeconds * 1000, preloadMs: me.limits.scrubPreloadMs, startAt, tz, recordedFrom });
   useEffect(() => { if (!loc.query.has("at")) return; const p = new URLSearchParams(loc.query); p.delete("at"); nav(`${loc.path}${p.size ? `?${p}` : ""}`, true); }, [loc, nav]);
   const open = (id: string) => {
-    if (!past) { if (!down) handOffLive(id); nav(`/camera/${id}`); return; }
+    if (!past) { if (!down) handOffLive(); nav(`/camera/${id}`); return; }
     const p = new URLSearchParams(loc.query), at = Math.round(rw.t);
     p.set("at", String(at));
     nav(`${loc.path}?${p}`, true);

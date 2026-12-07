@@ -44,9 +44,12 @@ export const resumeWebrtc = () => {
   try { sessionStorage.removeItem(SKIP_KEY); } catch { /* storage unavailable */ }
 };
 
-/** How long a wall tile's stream waits for the camera page that is opening to take it. */
-const BRIDGE_MS = 5000;
-/** The longest the camera page shows the wall's picture while its own stream starts. */
+/**
+ * How long the wall's streams stay connected after it opens a camera, for the way back. Going back
+ * then shows them at once instead of starting every tile again (a new connection waits for a
+ * keyframe). Meanwhile they keep arriving in the background, so the wall's bandwidth stays in use.
+ */
+const WALL_KEEP_MS = 60_000;
 const BRIDGE_MAX_MS = 20_000;
 /** How long the pointer rests on a wall tile before that camera's full-size stream is opened. */
 const INTENT_MS = 300;
@@ -55,19 +58,15 @@ const PREPARED_MS = 8000;
 /** How long a connection a player took but never used waits for the next one (`parkLive`). */
 const RETURN_MS = 1500;
 
-let handOff: { cameraId: string; until: number } | null = null;
+let handOff = 0;
 /**
- * The wall is opening this camera. Its tile hands its stream to the camera page instead of closing
- * it, and the page shows that picture until its own, sharper stream has one (a cold start takes a
- * few seconds: the recorder, then the sound FFmpeg, then a keyframe).
+ * The wall is opening this camera. Its tiles keep their streams instead of closing them
+ * (`WALL_KEEP_MS`): the camera page shows this camera's until its own, sharper stream has a picture
+ * (a cold start takes a few seconds: the recorder, then the sound FFmpeg, then a keyframe), and the
+ * wall takes them all back if it is opened again.
  */
-export const handOffLive = (cameraId: string) => { handOff = { cameraId, until: Date.now() + 1000 }; };
-const takeHandOff = (cameraId: string, quality: "wall" | "focus") => {
-  const h = handOff;
-  if (quality !== "wall" || !h || h.cameraId !== cameraId || Date.now() > h.until) return false;
-  handOff = null;
-  return true;
-};
+export const handOffLive = () => { handOff = Date.now() + 1000; };
+const handingOff = (quality: "wall" | "focus") => quality === "wall" && Date.now() < handOff;
 
 let prepared: string | null = null;
 let intentTimer: ReturnType<typeof setTimeout> | undefined;
@@ -341,10 +340,10 @@ export function LiveVideo({ cameraId, quality, active, online, className = "", o
       if (frameCb !== undefined) el.cancelVideoFrameCallback(frameCb);
       el.removeEventListener("loadeddata", onFrame);
       clearTimeout(timer); clearTimeout(timer2); clearInterval(stallTimer);
-      // This camera is being opened: its picture stays on screen until the player's own arrives.
-      if (pc && connected && gotFrame && pc.connectionState === "connected" && takeHandOff(cameraId, quality)) {
+      // The wall is opening a camera: keep this stream for the camera page and for the way back.
+      if (pc && connected && gotFrame && pc.connectionState === "connected" && handingOff(quality)) {
         pc.onconnectionstatechange = null;
-        parkLive(cameraId, quality, Promise.resolve({ pc, resource, source: null, answeredAt }), BRIDGE_MS);
+        parkLive(cameraId, quality, Promise.resolve({ pc, resource, source: null, answeredAt }), WALL_KEEP_MS);
         pc = undefined; resource = null;
       }
       // A connection taken but not yet used goes back for a moment: React may mount this player again at once.
@@ -378,15 +377,15 @@ export function LiveVideo({ cameraId, quality, active, online, className = "", o
     const got = claimLive(cameraId, "wall");
     if (!got) return;
     let conn: LiveConn | undefined, done = false, kept = false;
-    const end = (keep?: unknown) => {
+    // No longer shown. The stream goes back for the wall (`WALL_KEEP_MS`), unless it failed.
+    const end = (failed?: boolean) => {
       if (done) return;
       done = true;
-      kept = keep === true;
+      kept = failed !== true;
       clearTimeout(t);
-      // Unmounting: React may mount this player again at once, so the picture goes back for a moment.
-      if (keep === true) {
+      if (kept) {
         if (conn) conn.pc.onconnectionstatechange = null;
-        parkLive(cameraId, "wall", conn ? Promise.resolve(conn) : got, RETURN_MS);
+        parkLive(cameraId, "wall", conn ? Promise.resolve(conn) : got, WALL_KEEP_MS);
       } else if (conn) releaseLive(conn);
       setBridge(null);
     };
@@ -394,11 +393,11 @@ export function LiveVideo({ cameraId, quality, active, online, className = "", o
     void got.then((c) => {
       if (done) { if (!kept) releaseLive(c); return; }
       conn = c;
-      c.pc.onconnectionstatechange = () => { if (c.pc.connectionState !== "connected") end(); };
+      c.pc.onconnectionstatechange = () => { if (c.pc.connectionState !== "connected") end(true); };
       setBridge(streamOf(c.pc));
-    }, () => end());
-    endBridge.current = end;
-    return () => { end(true); if (endBridge.current === end) endBridge.current = null; };
+    }, () => end(true));
+    endBridge.current = () => end();
+    return () => { end(); endBridge.current = null; };
   }, [cameraId, quality, active, online]);
   // The page's own stream has a picture, or won't get one: the wall's is no longer needed.
   useEffect(() => { if (visible || state === "unavailable" || state === "error") endBridge.current?.(); }, [visible, state]);

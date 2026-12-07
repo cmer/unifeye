@@ -557,7 +557,9 @@ Read from the running stack, its audit log and its logs. Nothing was changed.
 - Mock mode, MediaMTX 1.21.4 on macOS, headless Chrome: trickle candidates answered 204 through
   Unifeye's proxy and every tile connected; resting on a wall tile opened one full-size stream, and
   clicking it showed the wall's picture on the camera page about 0.1 s later, until the page's own
-  stream took over. Mock timings to the sharper picture were too noisy to compare with the old code
+  stream took over. Going back to the wall had 10 tiles playing about 2 s later when tiles
+  reconnected, and about 0.2 s once the wall kept its connections (8 rounds, no connections left
+  open beyond the wall's own). Mock timings to the sharper picture were too noisy to compare with the old code
   (two stacks encoding test streams on one machine).
 - Not yet checked: start-up times on production after this change, and Safari and Firefox.
 

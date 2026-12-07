@@ -464,9 +464,11 @@ Production logs (2026-12-07) put FFmpeg's part at 1 to 5 s, 2 s median. Several 
 - The browser sends its offer at once and its network addresses after the answer, as it finds them
   (trickle ICE: `PATCH` with `application/trickle-ice-sdpfrag`, `openLive` in
   `src/ui/live-connect.ts`). It used to wait up to 1.5 s for all of them first.
-- Opening a camera from the wall hands the tile's playing WebRTC connection to the camera page
-  (`handOffLive` in `src/ui/live.tsx`), which shows it until its own full-size stream has a picture
-  (at most 20 s), then closes it. Resting the mouse on a wall tile for 300 ms, or pressing it, opens
+- Opening a camera from the wall keeps the wall's playing WebRTC connections for 60 s
+  (`handOffLive` and `WALL_KEEP_MS` in `src/ui/live.tsx`) instead of closing them. The camera page
+  shows that camera's until its own full-size stream has a picture (at most 20 s), and going back
+  to the wall reattaches them all, already playing, instead of starting every tile again. Until
+  then they keep arriving in the background, so the wall's bandwidth stays in use for that minute. Resting the mouse on a wall tile for 300 ms, or pressing it, opens
   that camera's full-size stream ahead of the page (`prepareLive`); unclaimed, it is closed after
   8 s or when the pointer leaves. Only one is prepared at a time, and never on touch, where a scroll
   would start streams for nothing. Both are ordinary WHEP sessions with their own tickets, opened
