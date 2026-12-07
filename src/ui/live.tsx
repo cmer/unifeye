@@ -5,6 +5,7 @@ import { useApp } from "./app";
 import { recordProblem, recordRequestFailure, registerTile, selectedPair, statList, viaRelay, type TileHandle } from "./diagnostics";
 import { rtcConfiguration } from "./ice";
 import { holdLive } from "./live-buffer";
+import { claimLive, dropLive, isParked, openLive, parkLive, releaseLive, streamOf, type LiveConn } from "./live-connect";
 import { preferHlsJs, stallWatch } from "./live-stall";
 import { LoadingSpinner } from "./recorded-video";
 import { applySound, watchAudio } from "./sound";
@@ -41,6 +42,55 @@ export const webrtcPause = () => (webrtcSkipped() ? { until: skipUntil, lengthMs
 export const resumeWebrtc = () => {
   skipUntil = 0;
   try { sessionStorage.removeItem(SKIP_KEY); } catch { /* storage unavailable */ }
+};
+
+/** How long a wall tile's stream waits for the camera page that is opening to take it. */
+const BRIDGE_MS = 5000;
+/** The longest the camera page shows the wall's picture while its own stream starts. */
+const BRIDGE_MAX_MS = 20_000;
+/** How long the pointer rests on a wall tile before that camera's full-size stream is opened. */
+const INTENT_MS = 300;
+/** How long a full-size stream opened ahead of its page waits for it. */
+const PREPARED_MS = 8000;
+/** How long a connection a player took but never used waits for the next one (`parkLive`). */
+const RETURN_MS = 1500;
+
+let handOff: { cameraId: string; until: number } | null = null;
+/**
+ * The wall is opening this camera. Its tile hands its stream to the camera page instead of closing
+ * it, and the page shows that picture until its own, sharper stream has one (a cold start takes a
+ * few seconds: the recorder, then the sound FFmpeg, then a keyframe).
+ */
+export const handOffLive = (cameraId: string) => { handOff = { cameraId, until: Date.now() + 1000 }; };
+const takeHandOff = (cameraId: string, quality: "wall" | "focus") => {
+  const h = handOff;
+  if (quality !== "wall" || !h || h.cameraId !== cameraId || Date.now() > h.until) return false;
+  handOff = null;
+  return true;
+};
+
+let prepared: string | null = null;
+let intentTimer: ReturnType<typeof setTimeout> | undefined;
+/**
+ * Opens this camera's full-size stream before its page does, so the relay is already starting it
+ * when the page asks. One at a time; released after `PREPARED_MS` if the page never opens.
+ */
+export function prepareLive(cameraId: string) {
+  clearTimeout(intentTimer);
+  if (webrtcSkipped() || isParked(cameraId, "focus")) return;
+  if (prepared && prepared !== cameraId) dropLive(prepared, "focus");
+  prepared = cameraId;
+  const conn = rtcConfiguration().then((rtc) => { if (!rtc) throw new Error("relay down"); return openLive(cameraId, "focus", rtc); });
+  parkLive(cameraId, "focus", conn, PREPARED_MS);
+}
+/** The pointer came to rest on a camera: prepare it if it stays a moment. */
+export const intendLive = (cameraId: string) => { clearTimeout(intentTimer); intentTimer = setTimeout(() => prepareLive(cameraId), INTENT_MS); };
+/** The pointer left without opening the camera. */
+export const abandonLive = (cameraId: string) => {
+  clearTimeout(intentTimer);
+  if (prepared !== cameraId) return;
+  prepared = null;
+  dropLive(cameraId, "focus");
 };
 
 /**
@@ -86,6 +136,9 @@ export function LiveVideo({ cameraId, quality, active, online, className = "", o
    * first frame arrives (later still with the live buffer), and showing the video then is a black tile.
    */
   const [framed, setFramed] = useState(false);
+  /** The wall tile's picture of this camera, shown on the camera page until its own arrives (`handOffLive`). */
+  const [bridge, setBridge] = useState<MediaStream | null>(null);
+  const endBridge = useRef<(() => void) | null>(null);
   /** This tile in the diagnostics registry, while it is trying to play. */
   const diag = useRef<TileHandle | null>(null);
 
@@ -191,7 +244,14 @@ export function LiveVideo({ cameraId, quality, active, online, className = "", o
     setFramed(false);
     // The first frame actually drawn, whichever transport ends up delivering it.
     let frameCb: number | undefined;
-    const onFrame = () => { if (!closed) setFramed(true); };
+    let gotFrame = false;
+    const onFrame = () => {
+      if (closed) return;
+      gotFrame = true;
+      setFramed(true);
+      // The live buffer starts only now: set from the start, it held back the first picture too.
+      if (pc) for (const r of pc.getReceivers()) holdLive(r, bufferMs);
+    };
     if (typeof el.requestVideoFrameCallback === "function") frameCb = el.requestVideoFrameCallback(onFrame);
     else el.addEventListener("loadeddata", onFrame, { once: true });
     el.muted = true; // every connection starts muted, so autoplay is always allowed; the sound effect below unmutes once playing
@@ -213,30 +273,43 @@ export function LiveVideo({ cameraId, quality, active, online, className = "", o
       else next();
     };
     let connected = false, answeredAt = 0;
+    let claimed = claimLive(cameraId, quality);
     (async () => {
       try {
-        const rtc = await rtcConfiguration();
+        // A connection opened ahead of this player (`prepareLive`), unless it already failed.
+        let conn = await claimed?.catch(() => undefined);
+        // Stopped before using it: cleanup gave it back for the next player.
         if (closed) return;
-        // The relay is the only way in and it isn't answering. Not remembered like `unreachable`: the server knows when it is back.
-        if (!rtc && force !== "webrtc") { recordProblem({ kind: "webrtc", cameraId, title: "Relay not answering, switched to HLS" }); void viaHls(); return; }
-        pc = new RTCPeerConnection(rtc ?? {});
+        if (conn && ["failed", "closed"].includes(conn.pc.connectionState)) { releaseLive(conn); conn = undefined; }
+        if (!conn) {
+          const rtc = await rtcConfiguration();
+          if (closed) return;
+          // The relay is the only way in and it isn't answering. Not remembered like `unreachable`: the server knows when it is back.
+          if (!rtc && force !== "webrtc") { recordProblem({ kind: "webrtc", cameraId, title: "Relay not answering, switched to HLS" }); void viaHls(); return; }
+          conn = await openLive(cameraId, quality, rtc ?? {});
+        }
+        // The tile stopped while the offer was on its way, so cleanup had nothing to release yet.
+        // Release it now: otherwise the session holds one of this tab's stream slots until it times out.
+        if (closed) { releaseLive(conn); return; }
+        claimed = undefined;
+        const c = conn;
+        pc = c.pc; resource = c.resource; answeredAt = c.answeredAt;
+        setSource(c.source === "camera" || c.source === "recorder" || c.source === "fallback" ? c.source : null);
         diag.current?.update({ pc });
-        pc.addTransceiver("video", { direction: "recvonly" });
-        pc.addTransceiver("audio", { direction: "recvonly" });
         // A camera without sound WebRTC can carry still gets an audio track: MediaMTX answers with a
         // silent placeholder that never sends a packet. So sound counts only once packets arrive
         // (the track unmutes); still muted a few seconds after connecting means no audio.
-        let audioTrack: MediaStreamTrack | undefined;
+        const audioTrack = pc.getReceivers().map((r) => r.track).find((t) => t.kind === "audio");
         const decideAudio = () => {
           if (!audioTrack) return setAudio(false);
           if (!audioTrack.muted) return setAudio(true);
           audioTrack.onunmute = () => { if (!closed) setAudio(true); };
-          timer2 = setTimeout(() => { if (!closed && audioTrack!.muted) setAudio(false); }, 3000);
+          timer2 = setTimeout(() => { if (!closed && audioTrack.muted) setAudio(false); }, 3000);
         };
-        pc.ontrack = (e) => { holdLive(e.receiver, bufferMs); if (e.track.kind === "audio") audioTrack = e.track; if (!closed && el.srcObject !== e.streams[0]) el.srcObject = e.streams[0]; };
-        pc.onconnectionstatechange = () => {
+        el.srcObject = streamOf(pc);
+        const onState = () => {
           if (closed || !pc) return;
-          if (pc.connectionState === "connected") { connected = true; clearTimeout(timer); setVia("webrtc"); decideAudio(); setState("playing"); readRoute(pc); }
+          if (pc.connectionState === "connected") { if (connected) return; connected = true; clearTimeout(timer); setVia("webrtc"); decideAudio(); setState("playing"); readRoute(pc); }
           else if (pc.connectionState === "failed" && !connected) unreachable();
           // Also fires when the server ends the stream because access was removed; the retry then gets a clean "not available".
           else if (pc.connectionState === "failed" || pc.connectionState === "disconnected" || pc.connectionState === "closed") retry();
@@ -248,20 +321,10 @@ export function LiveVideo({ cameraId, quality, active, online, className = "", o
           if (pair) setRoute(viaRelay(pair) ? "relay" : "direct");
           else if (again) setTimeout(() => readRoute(p, false), 1000);
         }, () => {});
-        await pc.setLocalDescription(await pc.createOffer());
-        await new Promise<void>((done) => {
-          if (pc!.iceGatheringState === "complete") return done();
-          const t = setTimeout(done, 1500);
-          pc!.onicegatheringstatechange = () => { if (pc!.iceGatheringState === "complete") { clearTimeout(t); done(); } };
-        });
-        const ans = await api<{ sdp: string; location: string | null }>(`/media/live/${cameraId}/whep?q=${quality}`, { method: "POST", raw: pc.localDescription!.sdp, onHeaders: (h) => { if (!closed) setSource(sourceOf(h)); } });
-        resource = ans.location;
-        // The tile stopped while the offer was on its way, so cleanup had nothing to release yet.
-        // Release it now: otherwise the session holds one of this tab's stream slots until it times out.
-        if (closed) { if (resource) void api(resource.replace(/^\/api/, ""), { method: "DELETE" }).catch(() => {}); return; }
-        await pc.setRemoteDescription({ type: "answer", sdp: ans.sdp });
-        answeredAt = performance.now();
-        if (!connected) timer = setTimeout(unreachable, WEBRTC_CONNECT_MS);
+        pc.onconnectionstatechange = onState;
+        // A prepared connection may already be connected.
+        onState();
+        if (!connected && pc) timer = setTimeout(unreachable, Math.max(0, WEBRTC_CONNECT_MS - (performance.now() - answeredAt)));
       } catch (e) {
         if (closed) return;
         if (e instanceof ApiError && e.status === 404) onGone?.(); // access was removed: let the page refresh what it shows
@@ -278,6 +341,14 @@ export function LiveVideo({ cameraId, quality, active, online, className = "", o
       if (frameCb !== undefined) el.cancelVideoFrameCallback(frameCb);
       el.removeEventListener("loadeddata", onFrame);
       clearTimeout(timer); clearTimeout(timer2); clearInterval(stallTimer);
+      // This camera is being opened: its picture stays on screen until the player's own arrives.
+      if (pc && connected && gotFrame && pc.connectionState === "connected" && takeHandOff(cameraId, quality)) {
+        pc.onconnectionstatechange = null;
+        parkLive(cameraId, quality, Promise.resolve({ pc, resource, source: null, answeredAt }), BRIDGE_MS);
+        pc = undefined; resource = null;
+      }
+      // A connection taken but not yet used goes back for a moment: React may mount this player again at once.
+      if (claimed) { parkLive(cameraId, quality, claimed, RETURN_MS); claimed = undefined; }
       pc?.close();
       hls?.destroy();
       release();
@@ -302,12 +373,43 @@ export function LiveVideo({ cameraId, quality, active, online, className = "", o
   useEffect(() => { onMedia?.(video.current); return () => onMedia?.(null); }, []); // eslint-disable-line react-hooks/exhaustive-deps
   /** Video replaces the placeholder only once it has a picture; until then the placeholder stays, with a spinner. */
   const visible = state === "playing" && framed;
-  const loading = online && (state === "connecting" || (state === "playing" && !framed));
+  useEffect(() => {
+    if (quality !== "focus" || !active || !online) return;
+    const got = claimLive(cameraId, "wall");
+    if (!got) return;
+    let conn: LiveConn | undefined, done = false, kept = false;
+    const end = (keep?: unknown) => {
+      if (done) return;
+      done = true;
+      kept = keep === true;
+      clearTimeout(t);
+      // Unmounting: React may mount this player again at once, so the picture goes back for a moment.
+      if (keep === true) {
+        if (conn) conn.pc.onconnectionstatechange = null;
+        parkLive(cameraId, "wall", conn ? Promise.resolve(conn) : got, RETURN_MS);
+      } else if (conn) releaseLive(conn);
+      setBridge(null);
+    };
+    const t = setTimeout(end, BRIDGE_MAX_MS);
+    void got.then((c) => {
+      if (done) { if (!kept) releaseLive(c); return; }
+      conn = c;
+      c.pc.onconnectionstatechange = () => { if (c.pc.connectionState !== "connected") end(); };
+      setBridge(streamOf(c.pc));
+    }, () => end());
+    endBridge.current = end;
+    return () => { end(true); if (endBridge.current === end) endBridge.current = null; };
+  }, [cameraId, quality, active, online]);
+  // The page's own stream has a picture, or won't get one: the wall's is no longer needed.
+  useEffect(() => { if (visible || state === "unavailable" || state === "error") endBridge.current?.(); }, [visible, state]);
+  const bridging = !!bridge && !visible;
+  const loading = !bridging && online && (state === "connecting" || (state === "playing" && !framed));
   const fit = quality === "focus" ? "object-contain" : "object-cover"; // enlarged view letterboxes so the whole frame is always visible
   return (
     <div className={`absolute inset-0 bg-black ${className}`}>
       {/* Placeholder until video plays; hidden after, or it shows through the video's letterbox bars when the two differ in shape. */}
       {online && <img alt="" src={mediaUrl(`/api/cameras/${cameraId}/snapshot?w=${quality === "focus" ? 1280 : 640}&n=${still}`)} className={`absolute inset-0 size-full ${fit} ${visible ? "opacity-0" : ""}`} onError={(e) => { e.currentTarget.style.visibility = "hidden"; }} onLoad={(e) => { e.currentTarget.style.visibility = "visible"; }} />}
+      {bridging && <video ref={(v) => { if (v && v.srcObject !== bridge) v.srcObject = bridge; }} autoPlay muted playsInline className={`absolute inset-0 size-full ${fit}`} />}
       <video ref={video} autoPlay muted playsInline className={`absolute inset-0 size-full ${fit} ${visible ? "opacity-100" : "opacity-0"}`} />
       {loading && <LoadingSpinner large={quality === "focus"} />}
       {(!online || state === "unavailable" || state === "error") && (

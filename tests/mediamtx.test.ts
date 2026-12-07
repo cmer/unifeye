@@ -46,20 +46,20 @@ describe("MediaMTX adapter: control API", () => {
     expect(lines()).toEqual(["POST /v3/config/paths/add/c_cam1_wall"]);
     expect(seen[0].headers.authorization).toBe(API_AUTH);
     expect(seen[0].headers["content-type"]).toBe("application/json");
-    expect(JSON.parse(seen[0].body)).toEqual({ source: "rtsps://nvr/secret", sourceOnDemand: true, sourceOnDemandCloseAfter: "10s", rtspTransport: "tcp", sourceFingerprint: "AB:CD" });
+    expect(JSON.parse(seen[0].body)).toEqual({ source: "rtsps://nvr/secret", sourceOnDemand: true, sourceOnDemandStartTimeout: "15s", sourceOnDemandCloseAfter: "60s", rtspTransport: "tcp", sourceFingerprint: "AB:CD" });
     await relay.ensureStream("c_cam1_wall", { kind: "rtsp", url: "rtsps://nvr/secret", tlsFingerprint: "AB:CD" });
     expect(seen).toHaveLength(1); // unchanged: no call
     await relay.ensureStream("c_cam1_wall", { kind: "rtsp", url: "rtsps://nvr/rotated" });
     expect(seen).toHaveLength(2);
-    expect(JSON.parse(seen[1].body)).toEqual({ source: "rtsps://nvr/rotated", sourceOnDemand: true, sourceOnDemandCloseAfter: "10s", rtspTransport: "tcp" });
+    expect(JSON.parse(seen[1].body)).toEqual({ source: "rtsps://nvr/rotated", sourceOnDemand: true, sourceOnDemandStartTimeout: "15s", sourceOnDemandCloseAfter: "60s", rtspTransport: "tcp" });
   });
   it("pulls a camera with retimed audio into an internal path, and publishes the camera path through FFmpeg", async () => {
     const src = { kind: "rtsp" as const, url: "rtsps://nvr/secret", tlsFingerprint: "AB:CD", retimeAudio: true };
     await relay.ensureStream("c_cam1_focus", src);
     expect(lines()).toEqual(["POST /v3/config/paths/add/c_cam1_focus_src", "POST /v3/config/paths/add/c_cam1_focus"]);
-    expect(JSON.parse(seen[0].body)).toEqual({ source: "rtsps://nvr/secret", sourceOnDemand: true, sourceOnDemandCloseAfter: "10s", rtspTransport: "tcp", sourceFingerprint: "AB:CD" });
+    expect(JSON.parse(seen[0].body)).toEqual({ source: "rtsps://nvr/secret", sourceOnDemand: true, sourceOnDemandStartTimeout: "15s", sourceOnDemandCloseAfter: "60s", rtspTransport: "tcp", sourceFingerprint: "AB:CD" });
     const pub = JSON.parse(seen[1].body);
-    expect(pub).toMatchObject({ source: "publisher", runOnDemandRestart: true, runOnDemandCloseAfter: "10s" });
+    expect(pub).toMatchObject({ source: "publisher", runOnDemandRestart: true, runOnDemandStartTimeout: "15s", runOnDemandCloseAfter: "60s" });
     expect(pub.runOnDemand).toContain("-i rtsp://unifeye-publisher:api@127.0.0.1:$RTSP_PORT/c_cam1_focus_src ");
     expect(pub.runOnDemand).toContain("-c:v copy -filter:a asetpts=N/SR/TB");
     expect(pub.runOnDemand).toMatch(/rtsp:\/\/unifeye-publisher:api@127\.0\.0\.1:\$RTSP_PORT\/\$MTX_PATH$/);
@@ -71,7 +71,7 @@ describe("MediaMTX adapter: control API", () => {
     answer = (r, res) => (r.url.includes("/add/") ? status(400)(r, res) : ok(res));
     await relay.ensureStream("c_cam1_focus", { kind: "command", command: "ffmpeg -i x" });
     expect(lines()).toEqual(["POST /v3/config/paths/add/c_cam1_focus", "POST /v3/config/paths/replace/c_cam1_focus"]);
-    expect(JSON.parse(seen[1].body)).toEqual({ source: "publisher", runOnDemand: "ffmpeg -i x", runOnDemandRestart: true, runOnDemandCloseAfter: "10s" });
+    expect(JSON.parse(seen[1].body)).toEqual({ source: "publisher", runOnDemand: "ffmpeg -i x", runOnDemandRestart: true, runOnDemandStartTimeout: "15s", runOnDemandCloseAfter: "60s" });
     expect(seen[1].headers.authorization).toBe(API_AUTH);
     answer = status(500);
     await expect(relay.ensureStream("c_cam2_wall", { kind: "command", command: "x" })).rejects.toThrow(/path setup failed \(500\)/);
@@ -160,7 +160,7 @@ describe("MediaMTX adapter: a path MediaMTX says is not configured", () => {
     };
     expect(await relay.whepCreate("c_a_wall", "t", "o")).toEqual({ outcome: "created", sdp: "v=0 answer", resource: "01234567-89ab-cdef-0123-456789abcdef", etag: '"e"' });
     expect(lines()).toEqual(["POST /whep-listener/c_a_wall/whep", "POST /v3/config/paths/add/c_a_wall", "POST /whep-listener/c_a_wall/whep"]);
-    expect(JSON.parse(seen[1].body)).toEqual({ source: "publisher", runOnDemand: "x", runOnDemandRestart: true, runOnDemandCloseAfter: "10s" });
+    expect(JSON.parse(seen[1].body)).toEqual({ source: "publisher", runOnDemand: "x", runOnDemandRestart: true, runOnDemandStartTimeout: "15s", runOnDemandCloseAfter: "60s" });
     // The path is remembered again, so the next setup sends nothing.
     seen = []; answer = (_, res) => ok(res);
     await relay.ensureStream("c_a_wall", src);

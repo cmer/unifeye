@@ -7,7 +7,7 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { api, ApiError, fmtTime, type Camera } from "./api";
 import { Empty, fail, RecMark, SidebarOpener, useApp, useRecording } from "./app";
-import { LiveVideo } from "./live";
+import { abandonLive, handOffLive, intendLive, LiveVideo, prepareLive } from "./live";
 import { SoundButton, useSound } from "./sound";
 import { LoadingSpinner, RecordedVideo } from "./recorded-video";
 import { ScrubStill } from "./scrub-still";
@@ -98,7 +98,7 @@ export function Wall({ viewId }: { viewId?: string }) {
   const rw = useRewind({ playIds, shownIds, nearIds: near, W: me.limits.windowSeconds * 1000, preloadMs: me.limits.scrubPreloadMs, startAt, tz, recordedFrom });
   useEffect(() => { if (!loc.query.has("at")) return; const p = new URLSearchParams(loc.query); p.delete("at"); nav(`${loc.path}${p.size ? `?${p}` : ""}`, true); }, [loc, nav]);
   const open = (id: string) => {
-    if (!past) { nav(`/camera/${id}`); return; }
+    if (!past) { if (!down) handOffLive(id); nav(`/camera/${id}`); return; }
     const p = new URLSearchParams(loc.query), at = Math.round(rw.t);
     p.set("at", String(at));
     nav(`${loc.path}?${p}`, true);
@@ -138,7 +138,13 @@ export function Wall({ viewId }: { viewId?: string }) {
         const still = rw.open && onScreen && !down ? rw.stillAt(c.id) : null, onAudio = (h: boolean | null) => setAudio((a) => (a[c.id] === h ? a : { ...a, [c.id]: h }));
         return (
         <div key={c.id} data-cam={c.id} className="group relative aspect-video overflow-hidden bg-black text-white"
-          onPointerEnter={() => { if (!(past ? playIds.includes(c.id) : streaming.has(c.id))) setHovered((h) => [...h.filter((x) => x !== c.id), c.id].slice(-2)); }}>
+          onPointerEnter={(e) => {
+            if (!(past ? playIds.includes(c.id) : streaming.has(c.id))) setHovered((h) => [...h.filter((x) => x !== c.id), c.id].slice(-2));
+            // Start the camera's full-size stream while the pointer rests here, so opening it is quick. Not on touch: a tap opens at once, and a scroll would start streams for nothing.
+            if (e.pointerType === "mouse" && !past && !down && c.online) intendLive(c.id);
+          }}
+          onPointerDown={(e) => { if (e.pointerType === "mouse" && e.button === 0 && !past && !down && c.online) prepareLive(c.id); }}
+          onPointerLeave={() => abandonLive(c.id)}>
           <button onClick={() => open(c.id)} aria-label={`Open ${c.name}`} className="peer absolute inset-0 text-left outline-none focus-visible:ring-2 focus-visible:ring-white focus-visible:ring-inset">
             {!past ? <LiveVideo cameraId={c.id} quality="wall" active={streaming.has(c.id) && !down} online={c.online && !down} sound={sound === c.id} onAudio={onAudio} onGone={() => { setTick((n) => n + 1); void reload(); }} />
               : playRec ? <RecordedVideo key={st.key} cameraId={c.id} W={me.limits.windowSeconds * 1000} startMs={st.ms} playing={rw.playing && !rw.dragging} speed={rw.speed} fit="object-cover" low sound={sound === c.id} onAudio={onAudio} {...rw.tile(c.id)}

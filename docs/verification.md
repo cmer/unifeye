@@ -548,6 +548,19 @@ Read from the running stack, its audit log and its logs. Nothing was changed.
   `-fpsprobesize 0`, it was ready in 3.1 to 4.0 s over four cold starts with no failures. Not yet
   checked in the Compose stack.
 
+**Live start-up time (2026-12-07):**
+
+- Production MediaMTX logs over 72 hours (read-only): 287 cold starts of the retiming FFmpeg took
+  1 to 5 s from start to publishing, 2 s median; 361 WebRTC sessions took 0 to 5 s from offer to
+  connected, 1 s median. 11 starts hit MediaMTX's 10 s start limit, the player fell back to HLS, and
+  one full-size view took about 18 s.
+- Mock mode, MediaMTX 1.21.4 on macOS, headless Chrome: trickle candidates answered 204 through
+  Unifeye's proxy and every tile connected; resting on a wall tile opened one full-size stream, and
+  clicking it showed the wall's picture on the camera page about 0.1 s later, until the page's own
+  stream took over. Mock timings to the sharper picture were too noisy to compare with the old code
+  (two stacks encoding test streams on one machine).
+- Not yet checked: start-up times on production after this change, and Safari and Firefox.
+
 **Live video freezing over WebRTC (2026-11-20, production, real cameras, Chromium; read-only apart from the camera settings named):**
 
 - In the browser: no packets lost and a 40 ms round trip, yet one camera read directly was frozen 37%

@@ -37,13 +37,13 @@ export const mediaUrl = (path: string) => { const t = previewToken(); return t ?
  * `keepalive`: the request still goes out when the page is closing (releasing a stream on the way out).
  * Failed requests are noted for the diagnostics window, unless `record` is false (the window's own checks).
  */
-export async function api<T = unknown>(path: string, init: { method?: string; body?: unknown; raw?: string; signal?: AbortSignal; keepalive?: boolean; onHeaders?: (h: Headers) => void; record?: boolean } = {}): Promise<T> {
-  const headers: Record<string, string> = {};
+export async function api<T = unknown>(path: string, init: { method?: string; body?: unknown; raw?: string; type?: string; headers?: Record<string, string>; signal?: AbortSignal; keepalive?: boolean; onHeaders?: (h: Headers) => void; record?: boolean } = {}): Promise<T> {
+  const headers: Record<string, string> = { ...init.headers };
   const method = init.method ?? "GET", pv = previewToken();
   if (method !== "GET") headers["x-csrf-token"] = csrf;
   if (pv) headers["x-unifeye-preview"] = pv;
   if (init.body !== undefined) headers["content-type"] = "application/json";
-  if (init.raw !== undefined) headers["content-type"] = "application/sdp";
+  if (init.raw !== undefined) headers["content-type"] = init.type ?? "application/sdp";
   const record = init.record !== false;
   let res: Response;
   try { res = await fetch(`/api${path}`, { method, headers, body: init.raw ?? (init.body === undefined ? undefined : JSON.stringify(init.body)), signal: init.signal, keepalive: init.keepalive, credentials: "same-origin" }); }
