@@ -244,6 +244,8 @@ export function LiveVideo({ cameraId, quality, active, online, className = "", o
     // The first frame actually drawn, whichever transport ends up delivering it.
     let frameCb: number | undefined;
     let gotFrame = false;
+    // Declared before the HLS-only return below: cleanup reads them on every path.
+    let connected = false, answeredAt = 0, claimed: Promise<LiveConn> | undefined;
     const onFrame = () => {
       if (closed) return;
       gotFrame = true;
@@ -271,8 +273,8 @@ export function LiveVideo({ cameraId, quality, active, online, className = "", o
       if (r) void api(r.replace(/^\/api/, ""), { method: "DELETE" }).catch(() => {}).finally(next);
       else next();
     };
-    let connected = false, answeredAt = 0;
-    let claimed = claimLive(cameraId, quality);
+    // A connection opened ahead of this player (`prepareLive`) or kept by the wall.
+    claimed = claimLive(cameraId, quality);
     (async () => {
       try {
         // A connection opened ahead of this player (`prepareLive`), unless it already failed.

@@ -561,6 +561,9 @@ Read from the running stack, its audit log and its logs. Nothing was changed.
   reconnected, and about 0.2 s once the wall kept its connections (8 rounds, no connections left
   open beyond the wall's own). Mock timings to the sharper picture were too noisy to compare with the old code
   (two stacks encoding test streams on one machine).
+- With WebRTC paused (tiles on HLS, as on an iPhone in production), leaving a page threw "Cannot
+  access … before initialization" from a tile's cleanup and showed "This page couldn't load": 12
+  times in 4 rounds of opening a camera and going back, mock mode, headless Chrome. After the fix, none.
 - Not yet checked: start-up times on production after this change, and Safari and Firefox.
 
 **Live video freezing over WebRTC (2026-11-20, production, real cameras, Chromium; read-only apart from the camera settings named):**
