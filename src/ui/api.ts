@@ -19,7 +19,7 @@ export interface Me {
   recorderTimeZone: string | null;
   limits: { maxStreams: number; windowSeconds: number; prerollSeconds: number; clipMaxSeconds: number; scrubPreloadMs: number; liveBufferMs: number };
 }
-export interface ActivityEvent { id: string; cameraId: string; cameraName: string; type: string; startMs: number; endMs: number | null; hasThumbnail: boolean }
+export interface ActivityEvent { id: string; cameraId: string; cameraName: string; /** The main type: the first of `types`. */ type: string; /** Everything detected, most telling first. */ types: string[]; startMs: number; endMs: number | null; hasThumbnail: boolean }
 export class ApiError extends Error {
   constructor(public status: number, public code: string, message: string, public requestId?: string) { super(message); }
 }
@@ -99,5 +99,22 @@ const fmt = (o: Intl.DateTimeFormatOptions) => (ms: number, tz: string) => new I
 export const fmtTime = fmt({ hour: "numeric", minute: "2-digit", second: "2-digit" });
 export const fmtShort = fmt({ hour: "numeric", minute: "2-digit" });
 export const fmtDay = fmt({ weekday: "short", month: "short", day: "numeric" });
-export const EVENT_LABEL: Record<string, string> = { motion: "Motion", person: "Person", vehicle: "Vehicle", package: "Package", animal: "Animal", ring: "Doorbell", licensePlate: "Licence plate", audio: "Sound", other: "Other" };
-export const EVENT_COLOR: Record<string, string> = { motion: "#f59e0b", person: "#3b82f6", vehicle: "#8b5cf6", package: "#10b981", animal: "#f97316", ring: "#ec4899", licensePlate: "#14b8a6", audio: "#a3a3a3", other: "#a3a3a3" };
+export const EVENT_LABEL: Record<string, string> = {
+  motion: "Motion", person: "Person", vehicle: "Vehicle", package: "Package", animal: "Animal", face: "Face", ring: "Doorbell", licensePlate: "Licence plate", loiter: "Lingering",
+  siren: "Siren", smokeAlarm: "Smoke alarm", coAlarm: "Carbon monoxide alarm", glassBreak: "Glass breaking", burglarAlarm: "Burglar alarm",
+  babyCry: "Baby crying", bark: "Dog barking", speech: "Talking", carHorn: "Car horn", audio: "Sound", other: "Other",
+};
+const ALARM = "#ef4444", SOUND = "#64748b";
+export const EVENT_COLOR: Record<string, string> = {
+  motion: "#f59e0b", person: "#3b82f6", vehicle: "#8b5cf6", package: "#10b981", animal: "#f97316", face: "#0ea5e9", ring: "#ec4899", licensePlate: "#14b8a6", loiter: "#84cc16",
+  siren: ALARM, smokeAlarm: ALARM, coAlarm: ALARM, glassBreak: ALARM, burglarAlarm: ALARM, babyCry: SOUND, bark: SOUND, speech: SOUND, carHorn: SOUND, audio: SOUND, other: "#a3a3a3",
+};
+/** Kinds of sound. In a filter, `audio` stands for all of them. */
+export const SOUND_TYPES = ["siren", "smokeAlarm", "coAlarm", "glassBreak", "burglarAlarm", "babyCry", "bark", "speech", "carHorn", "audio"];
+/** Whether an event passes a filter on one type, as the server decides it. */
+export const eventMatches = (e: Pick<ActivityEvent, "type" | "types">, type: string) => !type || (e.types ?? [e.type]).some((t) => t === type || (type === "audio" && SOUND_TYPES.includes(t)));
+/** What was detected, in a few words: "Person, Package", or "Person, Face +1" when there is more. */
+export function eventTitle(e: Pick<ActivityEvent, "type" | "types">): string {
+  const labels = (e.types?.length ? e.types : [e.type]).map((t) => EVENT_LABEL[t] ?? "Activity");
+  return labels.slice(0, 2).join(", ") + (labels.length > 2 ? ` +${labels.length - 2}` : "");
+}

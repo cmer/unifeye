@@ -144,12 +144,23 @@ describe("a forbidden camera is indistinguishable from a missing one, on every r
   });
   it("one camera's timeline gets a busy day of events, not just the newest 200", async () => {
     const cam = f.cam["Front Entrance"], protectId = f.policy.camera(f.u.front, cam).protectId, to = Date.now() - 60_000, from = to - 6 * 3600e3;
-    for (let i = 0; i < 400; i++) f.adapter.emit({ id: `busy.${i}`, protectCameraId: protectId, type: "motion", startMs: from + i * 50_000, endMs: from + i * 50_000 + 5000, hasThumbnail: false });
+    for (let i = 0; i < 400; i++) f.adapter.emit({ id: `busy.${i}`, protectCameraId: protectId, type: "motion", types: ["motion"], startMs: from + i * 50_000, endMs: from + i * 50_000 + 5000, hasThumbnail: false });
     const r = (await call(f.u.front, "GET", `/events?cameraId=${cam}&from=${from}&to=${to}&limit=1000`)).data;
     expect(r.events.filter((e: { id: string }) => e.id.startsWith("busy.")).length).toBe(400);
     expect(r.events.some((e: { id: string }) => e.id === "busy.0")).toBe(true); // the oldest is still there
     // Mixed feeds keep the smaller cap.
     expect((await call(f.u.front, "GET", `/events?from=${from}&to=${to}&limit=1000`)).data.events).toHaveLength(200);
+  });
+  it("events carry everything detected, and a type filter matches any of it", async () => {
+    const cam = f.cam["Front Entrance"], protectId = f.policy.camera(f.u.front, cam).protectId, to = Date.now() - 60_000, from = to - 3600e3;
+    f.adapter.emit({ id: "both.1", protectCameraId: protectId, type: "package", types: ["package", "person"], startMs: to - 1000, endMs: to - 500, hasThumbnail: false });
+    f.adapter.emit({ id: "smoke.1", protectCameraId: protectId, type: "smokeAlarm", types: ["smokeAlarm"], startMs: to - 2000, endMs: to - 1500, hasThumbnail: false });
+    const ids = async (q: string) => (await call(f.u.front, "GET", `/events?cameraId=${cam}&from=${from}&to=${to}${q}`)).data.events.map((e: { id: string }) => e.id);
+    const all = (await call(f.u.front, "GET", `/events?cameraId=${cam}&from=${from}&to=${to}`)).data.events;
+    expect(all.find((e: { id: string }) => e.id === "both.1")).toMatchObject({ type: "package", types: ["package", "person"] });
+    expect(await ids("&type=person")).toContain("both.1");
+    expect(await ids("&type=audio")).toContain("smoke.1"); // "any sound"
+    expect(await ids("&type=audio")).not.toContain("both.1");
   });
   it("authorized media works: snapshot, recording ranges and a playback window with byte ranges", async () => {
     const cam = f.cam["Front Entrance"], t = Date.now() - 2 * 3600e3;

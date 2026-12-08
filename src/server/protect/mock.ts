@@ -3,7 +3,7 @@ import { rm, writeFile } from "node:fs/promises";
 import { basename, resolve } from "node:path";
 import { ffmpeg } from "./ffmpeg";
 import { MOCK_CAMERAS, MOCK_DIRECT, type MockCamera } from "./mock-data";
-import { NoRecordingError, type AdapterHealth, type CameraLogin, type DirectCheck, type EventQuery, type EventType, type LiveSource, type ProtectAdapter, type ProtectCamera, type ProtectEvent, type RecordingRanges } from "./types";
+import { NoRecordingError, type AdapterHealth, type CameraLogin, type DirectCheck, type EventQuery, type EventType, eventKinds, eventMatches, type LiveSource, type ProtectAdapter, type ProtectCamera, type ProtectEvent, type RecordingRanges } from "./types";
 
 const DAY = 864e5, RETENTION = 7 * DAY;
 function rng(a: number) {
@@ -46,7 +46,7 @@ export class MockProtectAdapter implements ProtectAdapter {
         const on = this.cameras.filter((c) => c.online);
         if (this.down || !on.length) return;
         const c = on[Math.floor(Math.random() * on.length)], t = Date.now() - 8000;
-        const e: ProtectEvent = { id: `${c.protectId}.live.${t}`, protectCameraId: c.protectId, type: Math.random() < 0.5 ? "motion" : "person", startMs: t, endMs: t + 6000, hasThumbnail: true };
+        const e: ProtectEvent = { id: `${c.protectId}.live.${t}`, protectCameraId: c.protectId, ...eventKinds([Math.random() < 0.5 ? "motion" : "person"]), startMs: t, endMs: t + 6000, hasThumbnail: true };
         this.live.push(e);
         if (this.live.length > 500) this.live.shift();
         for (const l of this.listeners) l(e);
@@ -63,11 +63,42 @@ export class MockProtectAdapter implements ProtectAdapter {
   private guard() { if (this.down) throw new Error("NVR unavailable (simulated)"); }
   private cam(id: string) { const c = this.cameras.find((x) => x.protectId === id); if (!c) throw new Error("unknown camera"); return c; }
   private n(c: MockCamera) { return Number(c.protectId.slice(-2)); }
-  private typesFor(c: MockCamera): EventType[] {
+  /** The main kinds of event a camera produces. Generated events pick from these first, which keeps their times and ids stable. */
+  private baseTypes(c: MockCamera): EventType[] {
     const t: EventType[] = ["motion", "person"];
     if (c.tags.includes("outdoors")) t.push("vehicle", "animal");
     if (c.tags.includes("deliveries") || c.tags.includes("entrance")) t.push("package");
     return t;
+  }
+  /** Sounds a camera with a microphone can tell apart, as a recorder with sound detection turned on would. */
+  private sounds(c: MockCamera): EventType[] {
+    if (!c.mic) return [];
+    return c.tags.includes("outdoors") ? ["siren", "carHorn", "bark"] : ["speech", "glassBreak", "smokeAlarm", "coAlarm"];
+  }
+  private typesFor(c: MockCamera): EventType[] {
+    const t = this.baseTypes(c), sounds = this.sounds(c);
+    if (c.tags.includes("entrance")) t.push("face");
+    if (c.tags.includes("parking")) t.push("licensePlate");
+    if (c.tags.includes("perimeter")) t.push("loiter");
+    if (sounds.length) t.push(...sounds, "audio");
+    return t;
+  }
+  /**
+   * What else was detected alongside an event's main type: a face with a person, a plate with a
+   * vehicle, a package being carried, or a sound instead. Drawn from its own sequence, seeded by
+   * the event id, so the main sequence (and every time and id) stays as it was.
+   */
+  private detail(c: MockCamera, id: string, main: EventType): EventType[] {
+    let seed = 0;
+    for (const ch of id) seed = (Math.imul(seed, 31) + ch.charCodeAt(0)) | 0;
+    const r = rng(seed), x = r(), can = this.typesFor(c), sounds = this.sounds(c);
+    if (sounds.length && x < 0.12) return [sounds[Math.floor(r() * sounds.length)]];
+    if (x > 0.55) return [main];
+    if (main === "person" && can.includes("face")) return [main, "face"];
+    if (main === "person" && can.includes("loiter")) return [main, "loiter"];
+    if (main === "person" && can.includes("package")) return [main, "package"];
+    if (main === "vehicle" && can.includes("licensePlate")) return [main, "licensePlate"];
+    return [main];
   }
 
   /** Simulated: the first camera records continuously, the rest in motion-like bursts. Offline cameras never record. */
@@ -285,12 +316,12 @@ export class MockProtectAdapter implements ProtectAdapter {
   }
 
   private generated(c: MockCamera, fromMs: number, toMs: number): ProtectEvent[] {
-    const out: ProtectEvent[] = [], types = this.typesFor(c).filter((t) => t !== "motion"), now = Date.now();
+    const out: ProtectEvent[] = [], types = this.baseTypes(c).filter((t) => t !== "motion"), now = Date.now();
     for (let d = Math.floor(fromMs / DAY); d <= Math.floor(toMs / DAY); d++) {
       const r = rng(this.n(c) * 1009 + d * 31), n = 5 + Math.floor(r() * 12);
       for (let i = 0; i < n; i++) {
         const t = Math.floor(d * DAY + r() * DAY), type = r() < 0.45 ? "motion" : types[Math.floor(r() * types.length)], dur = 5 + Math.floor(r() * 40);
-        if (t >= fromMs && t < toMs && t < now - 6e4 && t > now - RETENTION && this.ranges(c, t, t + 1).length) out.push({ id: `${c.protectId}.${d}.${i}`, protectCameraId: c.protectId, type, startMs: t, endMs: t + dur * 1000, hasThumbnail: true });
+        if (t >= fromMs && t < toMs && t < now - 6e4 && t > now - RETENTION && this.ranges(c, t, t + 1).length) { const id = `${c.protectId}.${d}.${i}`; out.push({ id, protectCameraId: c.protectId, ...eventKinds(this.detail(c, id, type)), startMs: t, endMs: t + dur * 1000, hasThumbnail: true }); }
       }
     }
     return out;
@@ -299,7 +330,7 @@ export class MockProtectAdapter implements ProtectAdapter {
     this.guard();
     const ids = new Set(q.protectCameraIds);
     const all = [...this.cameras.filter((c) => ids.has(c.protectId)).flatMap((c) => this.generated(c, q.fromMs, q.toMs)), ...this.live.filter((e) => ids.has(e.protectCameraId) && e.startMs >= q.fromMs && e.startMs < q.toMs)];
-    return all.filter((e) => !q.types?.length || q.types.includes(e.type)).sort((a, b) => b.startMs - a.startMs || a.id.localeCompare(b.id)).slice(0, q.limit);
+    return all.filter((e) => eventMatches(e.types, q.types)).sort((a, b) => b.startMs - a.startMs || a.id.localeCompare(b.id)).slice(0, q.limit);
   }
   async getEvent(id: string): Promise<ProtectEvent | null> {
     this.guard();

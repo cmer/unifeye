@@ -939,6 +939,34 @@ left is the larger of the downloads' estimate and the queued resizes'.
 Times are UTC in storage and transport and shown in a selectable zone. Day boundaries follow the
 zone, so a day is 23, 24 or 25 hours long around daylight-saving changes.
 
+## Events and detections
+
+Events come from the recorder: history through the private `/events` query, new ones through the
+realtime packets (`src/server/protect/unifi.ts`). Unifeye asks for motion, doorbell rings, zone and
+line detections, sound detections and lingering (`smartDetectLoiterZone`). If the recorder refuses
+lingering or the camera filter with a 400, Unifeye tries without each, remembers what it refused and
+logs it once.
+
+Each event carries `types`, everything the recorder detected, and `type`, the most telling of
+them. The order is fixed (`EVENT_TYPES` in `src/server/protect/types.ts`): doorbell, alarms (smoke,
+carbon monoxide, glass breaking, burglar alarm, siren), licence plate, face, package, person,
+vehicle, animal, other sounds, unknown sound, lingering, motion, other. A person seen with a package
+is `["package", "person"]`; a person lingering is `["person", "loiter"]`. The timeline and the
+activity card's dot use `type`; the card's title lists the first two.
+
+Detection names are read loosely: lower case, letters only, without the `alrm` prefix sound
+detections carry, so `alrmSmoke` and `smoke` are both a smoke alarm. A sound Unifeye does not know
+becomes `audio` ("Sound"), any other unknown detection `other`, and each unknown name is logged once,
+so it can be added. A camera's `eventTypes` come from its `smartDetectTypes` and
+`smartDetectAudioTypes` feature flags (plus `audio` when it detects any sound) and its lingering
+zones.
+
+A type filter matches an event when any of its types is wanted; `audio` means any sound. Filtering
+never changes which cameras are asked about, so counts and "has more" still reflect only cameras
+the subject may see.
+
+Face recognition names and licence plate numbers are not read yet.
+
 ## Known risks
 
 - Timeline previews (a still from the recording under the pointer) depend on Protect's
@@ -955,6 +983,9 @@ zone, so a day is 23, 24 or 25 hours long around daylight-saving changes.
   where every moment looks alike, GOPs stay unplaced and play as inserts where their recorder times
   point, which can show a moment a few seconds out of order (never leave one out). See
   `docs/verification.md` for measured rates.
+- The names the recorder uses for sound detections, and the lingering event type, come from
+  community clients, not the `unifi-protect` library, and are unconfirmed. A wrong name shows the
+  event as "Sound" or "Other" and logs the name once; it never hides or adds an event.
 - No endpoint for recording gaps is known. On a real UNVR the timeline shows the overall recorded
   period, and a gap shows up as "Nothing recorded" when you seek into it.
 - Live video needs an RTSP stream already enabled on the camera in Protect. Enabling one would be a

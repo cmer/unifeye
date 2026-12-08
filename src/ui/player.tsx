@@ -6,7 +6,7 @@ import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Popover, PopoverContent, PopoverDescription, PopoverHeader, PopoverTitle, PopoverTrigger } from "@/components/ui/popover";
-import { api, dateInput, dayBounds, EVENT_COLOR, EVENT_LABEL, fmtDay, fmtShort, fmtTime, mediaUrl, timeInput, zonedParts, zonedToUtc, type ActivityEvent, type Camera } from "./api";
+import { api, dateInput, dayBounds, EVENT_COLOR, eventTitle, fmtDay, fmtShort, fmtTime, mediaUrl, timeInput, zonedParts, zonedToUtc, type ActivityEvent, type Camera } from "./api";
 import { Empty, fail, RecMark, Select, SidebarOpener, useApp, useRecording } from "./app";
 import { LiveVideo, type LiveInfo, type Transport, type VideoSource } from "./live";
 import { LoadingSpinner, RecordedVideo } from "./recorded-video";
@@ -467,7 +467,7 @@ export function Player({ cameraId }: { cameraId: string }) {
       {hover && !down && (
         <div className="pointer-events-none fixed z-30 w-36 -translate-x-1/2 rounded-lg border bg-popover p-1 text-center text-xs text-popover-foreground shadow-xl" style={{ left: Math.max(hover.x, 80), top: hover.y - (noStills === cameraId ? 36 : 108) }}>
           {noStills !== cameraId && <div className="mb-0.5 aspect-video overflow-hidden rounded bg-black"><img alt="" key={Math.round(hover.img / 1000)} src={mediaUrl(`/api/cameras/${cameraId}/snapshot?w=240&at=${Math.round(hover.img)}`)} className="size-full object-cover" onLoad={() => stillResult(true, hover.img)} onError={(e) => { e.currentTarget.style.display = "none"; stillResult(false, hover.img); }} /></div>}
-          {hover.ev ? <><span className="font-semibold">{EVENT_LABEL[hover.ev.type] ?? hover.ev.type}</span> · {fmtTime(hover.ms, tz)}</> : fmtTime(hover.ms, tz)}
+          {hover.ev ? <><span className="font-semibold">{eventTitle(hover.ev)}</span> · {fmtTime(hover.ms, tz)}</> : fmtTime(hover.ms, tz)}
         </div>
       )}
       {job && trim && <ClipDialog name={cam.name} startMs={trim.a} endMs={trim.b} first={job} onClose={(saved) => { setJob(null); if (saved) setTrim(null); }} />}

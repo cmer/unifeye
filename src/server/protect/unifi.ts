@@ -6,7 +6,7 @@ import { ProtectClient } from "unifi-protect";
 import { log } from "../util";
 import { readStamps } from "./playback-stream";
 import { checkRtsp, withLogin } from "./rtsp-check";
-import { NoRecordingError, ProtectUnavailableError, RecorderBusyError, type AdapterHealth, type CameraLogin, type DirectCheck, type EventQuery, type EventType, type LiveSource, type ProtectAdapter, type ProtectCamera, type ProtectEvent, type RecordingRanges, validZone } from "./types";
+import { NoRecordingError, ProtectUnavailableError, RecorderBusyError, type AdapterHealth, type CameraLogin, type DirectCheck, type EventQuery, type EventType, eventKinds, eventMatches, type LiveSource, type ProtectAdapter, type ProtectCamera, type ProtectEvent, type RecordingRanges, validZone } from "./types";
 
 /**
  * The camera's own stream addresses, for cameras made by someone else (Protect adopts them over ONVIF
@@ -22,7 +22,27 @@ function directUrls(config: unknown): { main: string; sub: string } | null {
 interface RawEvent { id: string; type: string; start: number; end?: number | null; camera?: string; cameraId?: string; smartDetectTypes?: string[]; /** `e-<event id>` on current recorders; older ones sent `thumbnailId`. */ thumbnail?: string | null; thumbnailId?: string | null; modelKey?: string }
 /** How long a GOP runs past its keyframe at most, and how late the recorder stamps high-resolution footage at most. */
 const GOP_TAIL_MS = 5000, HIGH_LATE_MS = 34_000;
-const SMART: Record<string, EventType> = { person: "person", vehicle: "vehicle", package: "package", animal: "animal", licensePlate: "licensePlate" };
+/**
+ * What the recorder calls each detection, keyed loosely: lower case, letters only, without the
+ * `alrm` prefix sound types carry (`alrmSmoke` and `smoke` both read as a smoke alarm). The object
+ * names are in the library's types; the sound names are not, and are unconfirmed on a real recorder.
+ */
+const DETECTED: Record<string, EventType[]> = {
+  person: ["person"], vehicle: ["vehicle"], package: ["package"], animal: ["animal"], face: ["face"], licenseplate: ["licensePlate"],
+  smoke: ["smokeAlarm"], cmonx: ["coAlarm"], co: ["coAlarm"], smokecmonx: ["smokeAlarm", "coAlarm"], siren: ["siren"],
+  glassbreak: ["glassBreak"], burglar: ["burglarAlarm"], babycry: ["babyCry"], bark: ["bark"], speak: ["speech"], speech: ["speech"], carhorn: ["carHorn"],
+};
+const unknownLogged = new Set<string>();
+/** Unifeye's types for the recorder's detection names. Unknown names are logged once each, so they can be added. */
+function detected(names: unknown): EventType[] {
+  if (!Array.isArray(names)) return [];
+  return names.flatMap((n) => {
+    if (typeof n !== "string") return [];
+    const hit = DETECTED[n.toLowerCase().replace(/^alrm/, "").replace(/[^a-z]/g, "")];
+    if (!hit && n.length <= 64 && unknownLogged.size < 100 && !unknownLogged.has(n)) { unknownLogged.add(n); log("info", "recorder reported a detection Unifeye does not know", { detection: n }); }
+    return hit ?? [];
+  });
+}
 
 /**
  * UniFi Protect through the `unifi-protect` library (v5), using a dedicated local Protect account.
@@ -164,9 +184,14 @@ export class UnifiProtectAdapter implements ProtectAdapter {
   private map(r: RawEvent | undefined): ProtectEvent | null {
     const cam = r?.camera ?? r?.cameraId;
     if (!r?.id || !cam || typeof r.start !== "number") return null;
-    const smart = r.smartDetectTypes?.map((t) => SMART[t]).find(Boolean);
-    const type: EventType = r.type === "motion" ? "motion" : r.type === "ring" ? "ring" : r.type === "smartAudioDetect" ? "audio" : r.type?.startsWith("smartDetect") ? smart ?? "other" : "other";
-    return { id: r.id, protectCameraId: cam, type, startMs: r.start, endMs: r.end ?? null, hasThumbnail: !!(r.thumbnail ?? r.thumbnailId) && r.end != null };
+    const found = detected(r.smartDetectTypes), types: EventType[] =
+      r.type === "motion" ? ["motion"]
+      : r.type === "ring" ? ["ring"]
+      : r.type === "smartAudioDetect" ? (found.length ? found : ["audio"])
+      : r.type === "smartDetectLoiterZone" ? [...found, "loiter"]
+      : r.type?.startsWith("smartDetect") ? found
+      : [];
+    return { id: r.id, protectCameraId: cam, ...eventKinds(types), startMs: r.start, endMs: r.end ?? null, hasThumbnail: !!(r.thumbnail ?? r.thumbnailId) && r.end != null };
   }
 
   /** Realtime `isRecording` updates seen since the stream last connected, by Protect camera id. */
@@ -182,10 +207,12 @@ export class UnifiProtectAdapter implements ProtectAdapter {
     // another NVR, is not a camera anyone can watch here; leaving it out of the inventory hides it.
     const adopted = (cam: (typeof c.cameras)[number]) => { const cfg = cam.config as unknown as { isAdopted?: boolean; isAdoptedByOther?: boolean }; return cfg.isAdopted === true && cfg.isAdoptedByOther !== true; };
     return c.cameras.filter(adopted).map((cam) => {
-      const cfg = cam.config as unknown as { id: string; name?: string; type?: string; marketName?: string; channels?: { id: number; width: number; height: number; isRtspEnabled?: boolean; rtspAlias?: string }[]; featureFlags?: { smartDetectTypes?: string[]; isDoorbell?: boolean }; stats?: { video?: { recordingStart?: number | null; recordingEnd?: number | null } }; videoCodec?: string; thirdPartyCameraInfo?: { rtspUrl?: string } | null };
+      const cfg = cam.config as unknown as { id: string; name?: string; type?: string; marketName?: string; channels?: { id: number; width: number; height: number; isRtspEnabled?: boolean; rtspAlias?: string }[]; featureFlags?: { smartDetectTypes?: string[]; smartDetectAudioTypes?: string[]; isDoorbell?: boolean }; smartDetectLoiterZones?: unknown[]; stats?: { video?: { recordingStart?: number | null; recordingEnd?: number | null } }; videoCodec?: string; thirdPartyCameraInfo?: { rtspUrl?: string } | null };
       const q = ["high", "medium", "low"] as const;
-      const types: EventType[] = ["motion", ...((cfg.featureFlags?.smartDetectTypes ?? []).map((t) => SMART[t]).filter(Boolean) as EventType[])];
+      const sounds = cfg.featureFlags?.smartDetectAudioTypes ?? [];
+      const types: EventType[] = [...new Set<EventType>(["motion", ...detected(cfg.featureFlags?.smartDetectTypes), ...detected(sounds), ...(sounds.length ? ["audio" as const] : [])])];
       if (cfg.featureFlags?.isDoorbell) types.push("ring");
+      if (cfg.smartDetectLoiterZones?.length) types.push("loiter");
       return {
         protectId: cfg.id, name: cam.name, online: cam.isOnline, model: cfg.marketName ?? cfg.type, eventTypes: types,
         streams: (cfg.channels ?? []).filter((ch) => ch.isRtspEnabled && ch.rtspAlias && q[ch.id]).map((ch) => ({ quality: q[ch.id], width: ch.width, height: ch.height, codec: cfg.videoCodec })),
@@ -379,28 +406,35 @@ export class UnifiProtectAdapter implements ProtectAdapter {
 
   /** Set when the recorder refused the `cameras` filter; from then on events are filtered here only. */
   private noCameraFilter = false;
+  /** Set when the recorder refused to list lingering events; from then on they are not asked for. */
+  private noLoiter = false;
   async listEvents(q: EventQuery): Promise<ProtectEvent[]> {
     const ids = new Set(q.protectCameraIds), out: ProtectEvent[] = [], seen = new Set<string>();
     // Ask for the requested cameras only, so a busy recorder's other cameras don't use up the page
     // budget. Results are still filtered here, in case a recorder ignores the filter.
-    const filter = () => !this.noCameraFilter && ids.size <= 50 ? [...ids].map((id) => `&cameras=${encodeURIComponent(id)}`).join("") : "";
+    const filter = [...ids].map((id) => `&cameras=${encodeURIComponent(id)}`).join("");
     let end = q.toMs;
     // Page newest-first until enough authorized events are collected or the window is exhausted.
     for (let page = 0; page < Math.ceil(q.limit / 100) + 10 && out.length < q.limit; page++) {
       const path = `/events?start=${Math.floor(q.fromMs)}&end=${Math.floor(end)}&limit=100&orderDirection=DESC&types=motion&types=ring&types=smartDetectZone&types=smartDetectLine&types=smartAudioDetect`;
-      const cams = filter();
-      let r = await this.get(path + cams);
-      if (cams && r.statusCode === 400) {
-        this.noCameraFilter = true;
-        log("warn", "recorder refused the camera filter on events; filtering locally");
-        r = await this.get(path);
+      // A recorder that refuses lingering events or the camera filter answers 400. Try without each
+      // in turn, then without both, and remember what it refused so the next query asks right away.
+      const loiter = !this.noLoiter, cams = !this.noCameraFilter && ids.size <= 50;
+      const tries = [[loiter, cams], [false, cams], [loiter, false], [false, false]].filter(([l, c], i, all) => all.findIndex(([l2, c2]) => l2 === l && c2 === c) === i);
+      let r!: Awaited<ReturnType<UnifiProtectAdapter["get"]>>;
+      for (const [l, c] of tries) {
+        r = await this.get(path + (l ? "&types=smartDetectLoiterZone" : "") + (c ? filter : ""));
+        if (r.statusCode === 400) continue;
+        if (loiter && !l) { this.noLoiter = true; log("warn", "recorder refused lingering events; leaving them out"); }
+        if (cams && !c) { this.noCameraFilter = true; log("warn", "recorder refused the camera filter on events; filtering locally"); }
+        break;
       }
       if (r.statusCode !== 200) throw new ProtectUnavailableError(`events query failed (${r.statusCode})`);
       const rows = r.json<RawEvent[]>();
       if (!Array.isArray(rows) || !rows.length) break;
       for (const raw of rows) {
         const e = this.map(raw);
-        if (e && ids.has(e.protectCameraId) && (!q.types?.length || q.types.includes(e.type)) && !seen.has(e.id)) { seen.add(e.id); out.push(e); }
+        if (e && ids.has(e.protectCameraId) && eventMatches(e.types, q.types) && !seen.has(e.id)) { seen.add(e.id); out.push(e); }
       }
       const oldest = Math.min(...rows.map((x) => x.start));
       if (rows.length < 100 || oldest <= q.fromMs || oldest >= end) break;
