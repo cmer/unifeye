@@ -214,6 +214,14 @@ route("GET", "/auth/callback", { public: true, rate: "auth" }, async ({ s, req, 
     return redirect(`/signed-out?error=${code}`, [clear]);
   }
 });
+// The page hit an error and showed "This page couldn't load" (src/app/[[...slug]]/error.tsx). Logged
+// so it can be found afterwards; nothing is stored. Text is the browser's own, cut to size.
+route("POST", "/client-error", { rate: "write" }, async ({ json, user, requestId }) => {
+  const b = await json() as Record<string, unknown>;
+  const text = (v: unknown, n: number) => (typeof v === "string" ? v.slice(0, n) : undefined);
+  log("warn", "browser error", { userId: user.id, requestId, message: text(b.message, 500), stack: text(b.stack, 2000), component: text(b.component, 1500), page: text(b.page, 200), agent: text(b.agent, 300) });
+  return { ok: true };
+});
 route("POST", "/auth/logout", {}, async ({ s, session, user }) => {
   let to = "/signed-out";
   if (user.authMethod === "oidc") to = await s.oidc.logout(session);

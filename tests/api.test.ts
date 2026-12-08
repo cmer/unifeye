@@ -965,3 +965,19 @@ describe("diagnostics", () => {
     expect(usage.used).toBe(11); // counted as media too
   });
 });
+
+describe("errors reported by the browser", () => {
+  it("logs the error with the signed-in user, cut to size, and needs a session", async () => {
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    const user = f.u.front;
+    const r = await call(user, "POST", "/client-error", { body: { message: "x".repeat(900), stack: "at LiveVideo", page: "/", extra: "ignored" } });
+    expect(r.status).toBe(200);
+    const line = JSON.parse(String(logged.mock.calls.find((c) => String(c[0]).includes("browser error"))?.[0]));
+    expect(line).toMatchObject({ level: "warn", userId: user, stack: "at LiveVideo", page: "/" });
+    expect(line.message).toHaveLength(500);
+    expect(line.extra).toBeUndefined();
+    expect((await call(null, "POST", "/client-error", { body: {} })).status).toBe(401);
+    expect((await call(user, "POST", "/client-error", { body: {}, csrf: false })).status).toBe(403);
+    logged.mockRestore();
+  });
+});

@@ -624,6 +624,11 @@ is a model of what Unifeye can observe, not of MediaMTX itself.
 
 ## Diagnostics
 
+When the app hits an error it can't recover from, `src/app/[[...slug]]/error.tsx` shows "This page
+couldn't load" (the same words as Next's own page) and sends the error's message, stack, page and
+browser to `POST /api/client-error` (signed-in, CSRF-checked, `write` rate class), which writes them
+to the server log as `browser error` with the user id, cut to size. Nothing is stored.
+
 Every signed-in person can open Diagnostics from the menu on their name in the sidebar
 (`src/ui/diagnostics-dialog.tsx`). It checks how live video reaches this browser and can copy a
 plain-text report. Two routes serve it, both signed-in only:
