@@ -1,0 +1,25 @@
+import { describe, expect, it } from "vitest";
+import { candidateFragment } from "@/ui/live-connect";
+
+const OFFER = [
+  "v=0", "o=- 1 2 IN IP4 127.0.0.1", "s=-", "t=0 0", "a=group:BUNDLE 0 1",
+  "m=video 9 UDP/TLS/RTP/SAVPF 96 97", "c=IN IP4 0.0.0.0", "a=ice-ufrag:abcd", "a=ice-pwd:secretsecretsecretsecret", "a=mid:0", "a=recvonly",
+  "m=audio 9 UDP/TLS/RTP/SAVPF 111", "c=IN IP4 0.0.0.0", "a=ice-ufrag:abcd", "a=ice-pwd:secretsecretsecretsecret", "a=mid:1", "a=recvonly", "",
+].join("\r\n");
+const HOST = "candidate:1 1 udp 2122260223 192.168.1.20 54321 typ host generation 0";
+const RELAY = "candidate:2 1 udp 41885439 203.0.113.9 50022 typ relay raddr 0.0.0.0 rport 0 generation 0";
+
+describe("sending network addresses after the offer (trickle ICE)", () => {
+  it("writes the offer's login and every media section in order, each with its own candidates", () => {
+    expect(candidateFragment(OFFER, [{ candidate: HOST, sdpMid: "0" }, { candidate: RELAY, sdpMid: "0" }])).toBe([
+      "a=ice-ufrag:abcd", "a=ice-pwd:secretsecretsecretsecret",
+      "m=video 9 UDP/TLS/RTP/SAVPF 96 97", "a=mid:0", `a=${HOST}`, `a=${RELAY}`,
+      "m=audio 9 UDP/TLS/RTP/SAVPF 111", "a=mid:1", "",
+    ].join("\r\n"));
+  });
+  it("puts a candidate under the section it was found for", () => {
+    const frag = candidateFragment(OFFER, [{ candidate: RELAY, sdpMid: "1" }]);
+    expect(frag.indexOf(RELAY)).toBeGreaterThan(frag.indexOf("a=mid:1"));
+    expect(frag.match(/a=candidate/g)).toHaveLength(1);
+  });
+});

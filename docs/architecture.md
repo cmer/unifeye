@@ -452,11 +452,35 @@ candidates before answering each offer (measured with MediaMTX 1.21.4). MediaMTX
 fixed at start-up because changing it through the control API restarts its WebRTC listener, which
 drops every WebRTC reader.
 
+**Starting quickly.** A cold start is a chain of waits: MediaMTX connects to the recorder, the
+retiming FFmpeg (below, under Sound) probes until the first keyframe and only then publishes, and
+the browser waits for the next keyframe, since FFmpeg used the first before the viewer joined.
+Production logs (2026-12-07) put FFmpeg's part at 1 to 5 s, 2 s median. Several things shorten it:
+
+- Streams stay open 60 seconds after their last viewer (`KEEP_OPEN` in `mediamtx.ts`), so going back
+  to a camera or the wall waits only for a keyframe. A viewer waits up to 15 s for a stream to start
+  (`START_TIMEOUT`), longer than FFmpeg's 10 s probe: at MediaMTX's default of 10 s a slow first
+  keyframe lost that race and the player fell back to HLS.
+- The browser sends its offer at once and its network addresses after the answer, as it finds them
+  (trickle ICE: `PATCH` with `application/trickle-ice-sdpfrag`, `openLive` in
+  `src/ui/live-connect.ts`). It used to wait up to 1.5 s for all of them first.
+- Opening a camera from the wall keeps the wall's playing WebRTC connections for 60 s
+  (`handOffLive` and `WALL_KEEP_MS` in `src/ui/live.tsx`) instead of closing them. The camera page
+  shows that camera's until its own full-size stream has a picture (at most 20 s), and going back
+  to the wall reattaches them all, already playing, instead of starting every tile again. Until
+  then they keep arriving in the background, so the wall's bandwidth stays in use for that minute. Resting the mouse on a wall tile for 300 ms, or pressing it, opens
+  that camera's full-size stream ahead of the page (`prepareLive`); unclaimed, it is closed after
+  8 s or when the pointer leaves. Only one is prepared at a time, and never on touch, where a scroll
+  would start streams for nothing. Both are ordinary WHEP sessions with their own tickets, opened
+  and counted like any other, so access checks and the stream limit apply unchanged. A connection a
+  player took but did not use goes back for 1.5 s, because React may mount the player again at once.
+
 Over WebRTC the player asks the browser to hold `LIVE_BUFFER_MS` of video and sound before playing
 them (`holdLive` in `src/ui/live-buffer.ts`, 1000 by default, 0 off, sent to the player in
 `/api/me`). Neither MediaMTX nor the retiming FFmpeg paces what it forwards, and cameras send in
 bursts: a pause around each keyframe, then the backlog at once. A browser's own buffer is about
-50 ms, so every pause showed as a freeze and a jump. Both tracks get the same target so they stay
+50 ms, so every pause showed as a freeze and a jump. The target is set once the first frame is on
+screen; set from the start it held back the first picture by the same amount. Both tracks get the same target so they stay
 together. It hides pauses shorter than the buffer; longer ones, and video the camera never sent,
 still show. HLS is unaffected: its player already holds several seconds. Diagnostics shows how long
 each playing stream is actually held.
@@ -599,6 +623,11 @@ Tests use an in-memory relay (`src/server/testing/relay.ts`). It admits no reade
 is a model of what Unifeye can observe, not of MediaMTX itself.
 
 ## Diagnostics
+
+When the app hits an error it can't recover from, `src/app/[[...slug]]/error.tsx` shows "This page
+couldn't load" (the same words as Next's own page) and sends the error's message, stack, page and
+browser to `POST /api/client-error` (signed-in, CSRF-checked, `write` rate class), which writes them
+to the server log as `browser error` with the user id, cut to size. Nothing is stored.
 
 Every signed-in person can open Diagnostics from the menu on their name in the sidebar
 (`src/ui/diagnostics-dialog.tsx`). It checks how live video reaches this browser and can copy a

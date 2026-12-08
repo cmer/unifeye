@@ -37,6 +37,19 @@ export function authorizeHook(secret: string | null, b: HookBody, admit: (r: Rea
 }
 
 /**
+ * How long a stream stays open after its last viewer leaves. Starting one from cold takes a few
+ * seconds (the recorder, then the sound FFmpeg's probe, then a keyframe); within this time, opening
+ * the camera again, or going back to the wall, finds it running and waits only for the next keyframe.
+ */
+export const KEEP_OPEN = "60s";
+/**
+ * How long a viewer waits for a stream to start. Longer than the retiming FFmpeg's probe ceiling
+ * (`retimeCommand`, 10 s): at MediaMTX's default, also 10 s, a slow first keyframe lost the race,
+ * the viewer was dropped and the player fell back to HLS, about 18 s in all.
+ */
+export const START_TIMEOUT = "15s";
+
+/**
  * Where an FFmpeg that MediaMTX runs on demand publishes the path it was started for: MediaMTX's own
  * RTSP listener on loopback, with the publisher credentials the auth hook accepts. `$RTSP_PORT` and
  * `$MTX_PATH` are filled in by MediaMTX. The mock adapter's test streams use it (services.ts).
@@ -251,8 +264,8 @@ export class MediaMtxRelay implements Relay {
    * Readers only ever get tickets for `<name>`; the hook admits nobody but that FFmpeg to `_src`.
    */
   async ensureStream(name: string, src: LiveSource) {
-    const pull = (url: string, fp?: string) => ({ source: url, sourceOnDemand: true, sourceOnDemandCloseAfter: "10s", rtspTransport: "tcp", ...(fp ? { sourceFingerprint: fp } : {}) });
-    const run = (command: string) => ({ source: "publisher", runOnDemand: command, runOnDemandRestart: true, runOnDemandCloseAfter: "10s" });
+    const pull = (url: string, fp?: string) => ({ source: url, sourceOnDemand: true, sourceOnDemandStartTimeout: START_TIMEOUT, sourceOnDemandCloseAfter: KEEP_OPEN, rtspTransport: "tcp", ...(fp ? { sourceFingerprint: fp } : {}) });
+    const run = (command: string) => ({ source: "publisher", runOnDemand: command, runOnDemandRestart: true, runOnDemandStartTimeout: START_TIMEOUT, runOnDemandCloseAfter: KEEP_OPEN });
     const paths: [string, object][] = src.kind === "command" ? [[name, run(src.command)]]
       : src.retimeAudio ? [[`${name}${SRC_SUFFIX}`, pull(src.url, src.tlsFingerprint)], [name, run(retimeCommand(name))]]
       : [[name, pull(src.url, src.tlsFingerprint)]];
@@ -264,7 +277,7 @@ export class MediaMtxRelay implements Relay {
   }
 
   async whepCreate(stream: string, ticket: string, sdpOffer: string): Promise<WhepAnswer> {
-    const run = () => fetch(`${config().MEDIAMTX_WHEP_URL}/${stream}/whep`, { method: "POST", headers: { "content-type": "application/sdp", authorization: `Bearer ${ticket}` }, body: sdpOffer, signal: AbortSignal.timeout(15_000) }).catch(() => { throw this.unreachable(); });
+    const run = () => fetch(`${config().MEDIAMTX_WHEP_URL}/${stream}/whep`, { method: "POST", headers: { "content-type": "application/sdp", authorization: `Bearer ${ticket}` }, body: sdpOffer, signal: AbortSignal.timeout(20_000) }).catch(() => { throw this.unreachable(); });
     const r = await this.repair(await run(), run, stream);
     if (r.status === 404) { this.known.delete(stream); return { outcome: "no_stream" }; }
     if (r.status !== 201) return { outcome: "failed" };
