@@ -291,8 +291,9 @@ export function Player({ cameraId }: { cameraId: string }) {
     };
     if (!lastMove.current) lastMove.current = Date.now();
     const i = setInterval(() => setIdle(playing && !jump && !trim && Date.now() - lastMove.current > 3500), 500);
-    addEventListener("pointermove", move); addEventListener("keydown", key);
-    return () => { clearInterval(i); removeEventListener("pointermove", move); removeEventListener("keydown", key); };
+    // A tap fires no pointermove on touch screens, so a press also brings the controls back.
+    addEventListener("pointermove", move); addEventListener("pointerdown", move, true); addEventListener("keydown", key);
+    return () => { clearInterval(i); removeEventListener("pointermove", move); removeEventListener("pointerdown", move, true); removeEventListener("keydown", key); };
   });
 
   if (cam === "gone") return <Empty icon={<Lock />} title="Camera unavailable">You don&apos;t have access to this camera.<div><Button variant="outline" className="mt-4" onClick={() => nav("/")}>Back to cameras</Button></div></Empty>;
@@ -356,7 +357,7 @@ export function Player({ cameraId }: { cameraId: string }) {
         </div>
       )}
       {skipNote && !live && <div key={skipNote.n} role="status" className="pointer-events-none absolute top-16 left-1/2 -translate-x-1/2 rounded-md bg-black/75 px-2.5 py-1 text-sm font-medium whitespace-nowrap">{skipNote.text}</div>}
-      <div className={`absolute inset-x-0 top-0 flex items-center gap-2.5 bg-gradient-to-b from-black/70 to-transparent px-4 pt-3.5 pb-10 transition-opacity ${idle ? "opacity-0" : ""}`}>
+      <div className={`absolute inset-x-0 top-0 flex items-center gap-2.5 bg-gradient-to-b from-black/70 to-transparent px-4 pt-3.5 pb-10 transition-opacity ${idle ? "pointer-events-none opacity-0" : ""}`}>
         <Button variant="ghost" size="icon" className={ghost} aria-label="Back to cameras" onClick={back}><ArrowLeft /></Button>
         <SidebarOpener className={ghost} />
         <b className="truncate text-[15px] font-semibold">{cam.name}</b>
@@ -375,7 +376,7 @@ export function Player({ cameraId }: { cameraId: string }) {
           </div>
         </>
       )}
-      <div className={`absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/85 to-transparent px-4 pt-12 pb-[max(0.9rem,env(safe-area-inset-bottom))] transition-opacity ${idle ? "opacity-0" : ""}`}>
+      <div className={`absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/85 to-transparent px-4 pt-12 pb-[max(0.9rem,env(safe-area-inset-bottom))] transition-opacity ${idle ? "pointer-events-none opacity-0" : ""}`}>
         {zoomNote && <div key={zoomNote.n} role="status" className="pointer-events-none absolute top-5 left-1/2 -translate-x-1/2 rounded-md bg-black/75 px-2.5 py-1 text-xs font-semibold whitespace-nowrap">{zoomNote.text}</div>}
         <div ref={strip}>
         <div ref={tl} className="relative h-8 cursor-pointer touch-none select-none before:absolute before:inset-x-0 before:-top-4 before:-bottom-5 before:content-['']" role="slider" aria-label="Timeline" aria-valuemin={a} aria-valuemax={b} aria-valuenow={Math.round(pt)} aria-valuetext={fmtTime(pt, tz)} tabIndex={0}
@@ -418,7 +419,7 @@ export function Player({ cameraId }: { cameraId: string }) {
         </div>
         <div className={`relative mt-0.5 h-4 touch-none text-[11px] text-zinc-400 select-none ${slides ? "cursor-grab active:cursor-grabbing" : "cursor-pointer"}`} {...labels}>{ticks.map((m) => { const f = (m - a) / (b - a), day = dayLabel(m, clock, tz); return <span key={m} className={`absolute top-0 whitespace-nowrap ${f < 0.04 ? "" : f > 0.96 ? "-translate-x-full" : "-translate-x-1/2"} ${day ? "font-semibold text-zinc-200" : ""}`} style={{ left: pct(m) }}>{day ?? fmtShort(m, tz)}</span>; })}
           {toNow && (live ? <span className="absolute top-0 right-0 font-semibold text-red-400">Now</span>
-            : <button type="button" className="pointer-events-auto absolute -top-1 -right-2 cursor-pointer rounded px-2 py-1 font-semibold text-red-400 hover:text-red-300" onClick={() => goTo(Date.now())}>Now</button>)}
+            : <button type="button" className="absolute -top-1 -right-2 cursor-pointer rounded px-2 py-1 font-semibold text-red-400 hover:text-red-300" onClick={() => goTo(Date.now())}>Now</button>)}
           {more[0] && <button type="button" aria-label="Earlier" title="Earlier" className="absolute -top-1 -left-1.5 cursor-pointer rounded p-1 text-zinc-300 hover:bg-white/15 hover:text-white" onClick={() => panBy(-0.8)}><ChevronLeft className="size-3.5" /></button>}
           {more[1] && <button type="button" aria-label="Later" title="Later" className="absolute -top-1 -right-1.5 cursor-pointer rounded p-1 text-zinc-300 hover:bg-white/15 hover:text-white" onClick={() => panBy(0.8)}><ChevronRight className="size-3.5" /></button>}
         </div>
