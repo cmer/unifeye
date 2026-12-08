@@ -5,7 +5,7 @@ import { useApp } from "./app";
 import { recordProblem, recordRequestFailure, registerTile, selectedPair, statList, viaRelay, type TileHandle } from "./diagnostics";
 import { rtcConfiguration } from "./ice";
 import { holdLive } from "./live-buffer";
-import { claimLive, dropLive, isParked, openLive, parkLive, releaseLive, streamOf, type LiveConn } from "./live-connect";
+import { claimLive, dropLive, isParked, openLive, parkLive, releaseLive, reportWebrtcFailure, streamOf, type LiveConn } from "./live-connect";
 import { preferHlsJs, stallWatch } from "./live-stall";
 import { LoadingSpinner } from "./recorded-video";
 import { applySound, watchAudio } from "./sound";
@@ -245,7 +245,7 @@ export function LiveVideo({ cameraId, quality, active, online, className = "", o
     let frameCb: number | undefined;
     let gotFrame = false;
     // Declared before the HLS-only return below: cleanup reads them on every path.
-    let connected = false, answeredAt = 0, claimed: Promise<LiveConn> | undefined;
+    let connected = false, answeredAt = 0, claimed: Promise<LiveConn> | undefined, live: LiveConn | undefined;
     const onFrame = () => {
       if (closed) return;
       gotFrame = true;
@@ -263,6 +263,7 @@ export function LiveVideo({ cameraId, quality, active, online, className = "", o
       if (closed || !pc) return;
       recordProblem({ kind: "webrtc", cameraId, title: `${pc.connectionState === "failed" ? "WebRTC couldn't connect" : "WebRTC timed out"}, ${force === "webrtc" ? "retrying (WebRTC forced)" : "switched to HLS"}`, detail: `ICE state: ${pc.iceConnectionState} · connection: ${pc.connectionState}${answeredAt ? ` after ${((performance.now() - answeredAt) / 1000).toFixed(1)} s` : ""}` });
       diag.current?.update({ pc: null, lastError: `WebRTC ${pc.iceConnectionState}` });
+      reportWebrtcFailure({ cameraId, quality, reason: pc.connectionState === "failed" ? "failed" : "timed_out", conn: live });
       clearTimeout(timer); pc.close(); pc = undefined;
       el.srcObject = null; // a media stream outranks `src`: left attached, it would hide the HLS video
       // WebRTC forced: try again rather than switch, and leave other tiles' choice alone.
@@ -286,7 +287,7 @@ export function LiveVideo({ cameraId, quality, active, online, className = "", o
           const rtc = await rtcConfiguration();
           if (closed) return;
           // The relay is the only way in and it isn't answering. Not remembered like `unreachable`: the server knows when it is back.
-          if (!rtc && force !== "webrtc") { recordProblem({ kind: "webrtc", cameraId, title: "Relay not answering, switched to HLS" }); void viaHls(); return; }
+          if (!rtc && force !== "webrtc") { recordProblem({ kind: "webrtc", cameraId, title: "Relay not answering, switched to HLS" }); reportWebrtcFailure({ cameraId, quality, reason: "relay_down" }); void viaHls(); return; }
           conn = await openLive(cameraId, quality, rtc ?? {});
         }
         // The tile stopped while the offer was on its way, so cleanup had nothing to release yet.
@@ -294,7 +295,7 @@ export function LiveVideo({ cameraId, quality, active, online, className = "", o
         if (closed) { releaseLive(conn); return; }
         claimed = undefined;
         const c = conn;
-        pc = c.pc; resource = c.resource; answeredAt = c.answeredAt;
+        live = c; pc = c.pc; resource = c.resource; answeredAt = c.answeredAt;
         setSource(c.source === "camera" || c.source === "recorder" || c.source === "fallback" ? c.source : null);
         diag.current?.update({ pc });
         // A camera without sound WebRTC can carry still gets an audio track: MediaMTX answers with a
@@ -331,8 +332,11 @@ export function LiveVideo({ cameraId, quality, active, online, className = "", o
         if (e instanceof ApiError && e.status === 404) onGone?.(); // access was removed: let the page refresh what it shows
         if (e instanceof ApiError && [404, 409, 401, 403].includes(e.status)) setState("unavailable");
         else if (e instanceof ApiError && e.status === 429) busy();
-        else if (force === "webrtc") retry();
-        else void viaHls();
+        else {
+          // The offer didn't get an answer (server error, lost connection, an answer the browser refused).
+          reportWebrtcFailure({ cameraId, quality, reason: "open_failed", detail: e instanceof ApiError ? `HTTP ${e.status} ${e.code}` : String(e) });
+          if (force === "webrtc") retry(); else void viaHls();
+        }
       }
     })();
     function cleanup() {
@@ -345,7 +349,7 @@ export function LiveVideo({ cameraId, quality, active, online, className = "", o
       // The wall is opening a camera: keep this stream for the camera page and for the way back.
       if (pc && connected && gotFrame && pc.connectionState === "connected" && handingOff(quality)) {
         pc.onconnectionstatechange = null;
-        parkLive(cameraId, quality, Promise.resolve({ pc, resource, source: null, answeredAt }), WALL_KEEP_MS);
+        parkLive(cameraId, quality, Promise.resolve({ ...live!, pc, resource }), WALL_KEEP_MS);
         pc = undefined; resource = null;
       }
       // A connection taken but not yet used goes back for a moment: React may mount this player again at once.

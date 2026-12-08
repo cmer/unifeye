@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { candidateFragment } from "@/ui/live-connect";
+import { candidateFragment, candidateKind } from "@/ui/live-connect";
 
 const OFFER = [
   "v=0", "o=- 1 2 IN IP4 127.0.0.1", "s=-", "t=0 0", "a=group:BUNDLE 0 1",
@@ -21,5 +21,14 @@ describe("sending network addresses after the offer (trickle ICE)", () => {
     const frag = candidateFragment(OFFER, [{ candidate: RELAY, sdpMid: "1" }]);
     expect(frag.indexOf(RELAY)).toBeGreaterThan(frag.indexOf("a=mid:1"));
     expect(frag.match(/a=candidate/g)).toHaveLength(1);
+  });
+});
+
+describe("the kind of each network address", () => {
+  it("reads the protocol and type from a candidate", () => {
+    expect(candidateKind(HOST)).toBe("udp host");
+    expect(candidateKind(`a=${RELAY}`)).toBe("udp relay");
+    expect(candidateKind("candidate:3 1 TCP 1518280447 10.0.0.2 9 typ host tcptype active")).toBe("tcp host");
+    expect(candidateKind("nonsense")).toBeNull();
   });
 });

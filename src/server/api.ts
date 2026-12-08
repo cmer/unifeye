@@ -222,6 +222,19 @@ route("POST", "/client-error", { rate: "write" }, async ({ json, user, requestId
   log("warn", "browser error", { userId: user.id, requestId, message: text(b.message, 500), stack: text(b.stack, 2000), component: text(b.component, 1500), page: text(b.page, 200), agent: text(b.agent, 300) });
   return { ok: true };
 });
+/** A live connection the browser couldn't make, sent by `reportWebrtcFailure` in `src/ui/live-connect.ts`. Logged only. */
+route("POST", "/client-webrtc", { rate: "write" }, async ({ json, user, requestId }) => {
+  const b = await json() as Record<string, unknown>;
+  const text = (v: unknown, n: number) => (typeof v === "string" ? v.slice(0, n) : undefined);
+  const num = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? Math.round(v) : undefined);
+  const kinds = (v: unknown) => (Array.isArray(v) ? v.filter((k): k is string => typeof k === "string").slice(0, 12).map((k) => k.slice(0, 20)) : undefined);
+  log("warn", "webrtc failed", {
+    userId: user.id, requestId, cameraId: text(b.cameraId, 64), quality: text(b.quality, 10), reason: text(b.reason, 20), detail: text(b.detail, 300),
+    ice: text(b.ice, 20), connection: text(b.connection, 20), gathering: text(b.gathering, 20), waitedMs: num(b.waitedMs), hidden: typeof b.hidden === "boolean" ? b.hidden : undefined,
+    gathered: kinds(b.gathered), offered: kinds(b.offered), network: text(b.network, 60), page: text(b.page, 200), agent: text(b.agent, 300),
+  });
+  return { ok: true };
+});
 route("POST", "/auth/logout", {}, async ({ s, session, user }) => {
   let to = "/signed-out";
   if (user.authMethod === "oidc") to = await s.oidc.logout(session);
