@@ -22,6 +22,8 @@ import { ScrubStill, WindowWarmer } from "./scrub-still";
 type Ranges = { ranges: [number, number][]; precision: "exact" | "bounds" };
 const ZONES: [string, string][] = [["recorder", "Recorder's time zone"], ["local", "My time zone"], ["UTC", "UTC"], ["America/Toronto", "Toronto"], ["America/Vancouver", "Vancouver"], ["America/Chicago", "Chicago"], ["Europe/London", "London"], ["Europe/Paris", "Paris"], ["Australia/Sydney", "Sydney"]];
 const ghost = "text-white hover:bg-white/15 hover:text-white";
+/** Anything a tap acts on; a tap anywhere else on the picture shows or hides the controls. */
+const ACTS = "button,a,input,select,textarea,label,[role=slider],[role=dialog],[role=menu],[role=listbox],[data-acts]";
 /** `gap`: why a finished clip is noticeably shorter than asked (`durationMs` is its real length). */
 type Job = { id: string; status: string; error: string | null; progress?: number; etaMs?: number | null; fileName?: string | null; bytes?: number | null; durationMs?: number | null; gap?: "unrecorded" | "busy" | null };
 /** Wall-clock time, for event handlers only (never called while rendering). */
@@ -83,6 +85,9 @@ export function Player({ cameraId }: { cameraId: string }) {
   const [trim, setTrim] = useState<Trim | null>(null);
   const [job, setJob] = useState<Job | null>(null);
   const [idle, setIdle] = useState(false);
+  /** Hidden by a tap on the picture; the next tap brings the controls back. */
+  const [tapHidden, setTapHidden] = useState(false);
+  const hidden = idle || tapHidden;
   /** The pointer over the timeline. Near an event dot, `ev` is that event and `ms` its start. */
   const [hover, setHover] = useState<{ x: number; y: number; ms: number; img: number; ev?: ActivityEvent } | null>(null);
   /** Pressed on an event dot: where the press began, so a little wobble before letting go still lands on the event. */
@@ -276,8 +281,15 @@ export function Player({ cameraId }: { cameraId: string }) {
   const toggle = () => { setGap(null); if (live) { seek(Date.now() - 6000, false); setPlaying(false); } else setPlaying((p) => !p); };
   useEffect(() => {
     const move = () => { lastMove.current = Date.now(); setIdle(false); };
+    // A tap fires no pointermove on touch screens, so a tap shows the controls, and a tap on the
+    // picture (not on a button, the timeline or anything else that acts) hides them again.
+    const press = (e: PointerEvent) => {
+      const el = e.target as HTMLElement;
+      if (e.pointerType !== "mouse" && !hidden && !jump && !trim && box.current?.contains(el) && !el.closest(ACTS)) { setTapHidden(true); return; }
+      move(); setTapHidden(false);
+    };
     const key = (e: KeyboardEvent) => {
-      move();
+      move(); setTapHidden(false);
       if (trim) {
         if (e.key === "Escape" && !job) setTrim(null);
         else if (!job && !(e.target as HTMLElement).closest("input,select,textarea")) { if (e.key === "-") zoomTrim(2); else if (e.key === "=" || e.key === "+") zoomTrim(0.5); }
@@ -291,9 +303,8 @@ export function Player({ cameraId }: { cameraId: string }) {
     };
     if (!lastMove.current) lastMove.current = Date.now();
     const i = setInterval(() => setIdle(playing && !jump && !trim && Date.now() - lastMove.current > 3500), 500);
-    // A tap fires no pointermove on touch screens, so a press also brings the controls back.
-    addEventListener("pointermove", move); addEventListener("pointerdown", move, true); addEventListener("keydown", key);
-    return () => { clearInterval(i); removeEventListener("pointermove", move); removeEventListener("pointerdown", move, true); removeEventListener("keydown", key); };
+    addEventListener("pointermove", move); addEventListener("pointerdown", press, true); addEventListener("keydown", key);
+    return () => { clearInterval(i); removeEventListener("pointermove", move); removeEventListener("pointerdown", press, true); removeEventListener("keydown", key); };
   });
 
   if (cam === "gone") return <Empty icon={<Lock />} title="Camera unavailable">You don&apos;t have access to this camera.<div><Button variant="outline" className="mt-4" onClick={() => nav("/")}>Back to cameras</Button></div></Empty>;
@@ -357,7 +368,7 @@ export function Player({ cameraId }: { cameraId: string }) {
         </div>
       )}
       {skipNote && !live && <div key={skipNote.n} role="status" className="pointer-events-none absolute top-16 left-1/2 -translate-x-1/2 rounded-md bg-black/75 px-2.5 py-1 text-sm font-medium whitespace-nowrap">{skipNote.text}</div>}
-      <div className={`absolute inset-x-0 top-0 flex items-center gap-2.5 bg-gradient-to-b from-black/70 to-transparent px-4 pt-3.5 pb-10 transition-opacity ${idle ? "pointer-events-none opacity-0" : ""}`}>
+      <div className={`absolute inset-x-0 top-0 flex items-center gap-2.5 bg-gradient-to-b from-black/70 to-transparent px-4 pt-3.5 pb-10 transition-opacity ${hidden ? "pointer-events-none opacity-0" : ""}`}>
         <Button variant="ghost" size="icon" className={ghost} aria-label="Back to cameras" onClick={back}><ArrowLeft /></Button>
         <SidebarOpener className={ghost} />
         <b className="truncate text-[15px] font-semibold">{cam.name}</b>
@@ -376,7 +387,7 @@ export function Player({ cameraId }: { cameraId: string }) {
           </div>
         </>
       )}
-      <div className={`absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/85 to-transparent px-4 pt-12 pb-[max(0.9rem,env(safe-area-inset-bottom))] transition-opacity ${idle ? "pointer-events-none opacity-0" : ""}`}>
+      <div className={`absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/85 to-transparent px-4 pt-12 pb-[max(0.9rem,env(safe-area-inset-bottom))] transition-opacity ${hidden ? "pointer-events-none opacity-0" : ""}`}>
         {zoomNote && <div key={zoomNote.n} role="status" className="pointer-events-none absolute top-5 left-1/2 -translate-x-1/2 rounded-md bg-black/75 px-2.5 py-1 text-xs font-semibold whitespace-nowrap">{zoomNote.text}</div>}
         <div ref={strip}>
         <div ref={tl} className="relative h-8 cursor-pointer touch-none select-none before:absolute before:inset-x-0 before:-top-4 before:-bottom-5 before:content-['']" role="slider" aria-label="Timeline" aria-valuemin={a} aria-valuemax={b} aria-valuenow={Math.round(pt)} aria-valuetext={fmtTime(pt, tz)} tabIndex={0}
@@ -417,7 +428,7 @@ export function Player({ cameraId }: { cameraId: string }) {
             {side < 0 && <ChevronLeft className="size-3" />}{showLive ? "Live" : fmtTime(pt, tz)}{side > 0 && <ChevronRight className="size-3" />}
           </button>}
         </div>
-        <div className={`relative mt-0.5 h-4 touch-none text-[11px] text-zinc-400 select-none ${slides ? "cursor-grab active:cursor-grabbing" : "cursor-pointer"}`} {...labels}>{ticks.map((m) => { const f = (m - a) / (b - a), day = dayLabel(m, clock, tz); return <span key={m} className={`absolute top-0 whitespace-nowrap ${f < 0.04 ? "" : f > 0.96 ? "-translate-x-full" : "-translate-x-1/2"} ${day ? "font-semibold text-zinc-200" : ""}`} style={{ left: pct(m) }}>{day ?? fmtShort(m, tz)}</span>; })}
+        <div data-acts className={`relative mt-0.5 h-4 touch-none text-[11px] text-zinc-400 select-none ${slides ? "cursor-grab active:cursor-grabbing" : "cursor-pointer"}`} {...labels}>{ticks.map((m) => { const f = (m - a) / (b - a), day = dayLabel(m, clock, tz); return <span key={m} className={`absolute top-0 whitespace-nowrap ${f < 0.04 ? "" : f > 0.96 ? "-translate-x-full" : "-translate-x-1/2"} ${day ? "font-semibold text-zinc-200" : ""}`} style={{ left: pct(m) }}>{day ?? fmtShort(m, tz)}</span>; })}
           {toNow && (live ? <span className="absolute top-0 right-0 font-semibold text-red-400">Now</span>
             : <button type="button" className="absolute -top-1 -right-2 cursor-pointer rounded px-2 py-1 font-semibold text-red-400 hover:text-red-300" onClick={() => goTo(Date.now())}>Now</button>)}
           {more[0] && <button type="button" aria-label="Earlier" title="Earlier" className="absolute -top-1 -left-1.5 cursor-pointer rounded p-1 text-zinc-300 hover:bg-white/15 hover:text-white" onClick={() => panBy(-0.8)}><ChevronLeft className="size-3.5" /></button>}
