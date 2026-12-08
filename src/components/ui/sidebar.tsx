@@ -34,6 +34,7 @@ const SIDEBAR_KEYBOARD_SHORTCUT = "b"
 // How close to the left edge of the page (px) the mouse must rest, and for how long, to show a closed sidebar.
 const EDGE_ZONE = 40
 const EDGE_DWELL_MS = 200
+const EDGE_IGNORE = "button, a[href], input, select, textarea, label, [role=button], [role=link], [role=slider], [role=tab], [role=menuitem]"
 
 /** iPhone and iPad, where a swipe in from the left edge means "go back" (in Safari and in Home Screen apps). iPadOS reports itself as a Mac. */
 function systemOwnsLeftEdge() {
@@ -244,9 +245,10 @@ function Sidebar({
     let timer: ReturnType<typeof setTimeout> | undefined
     const move = (e: PointerEvent) => {
       if (e.pointerType !== "mouse" || e.buttons) return
-      // Resting on the sidebar button itself should not open the sidebar under the pointer.
-      const onTrigger = e.target instanceof Element && e.target.closest("[data-sidebar=trigger]")
-      if (e.clientX <= EDGE_ZONE && !onTrigger) { if (!timer) timer = setTimeout(() => setPeek(true), EDGE_DWELL_MS) }
+      // Resting on a control near the edge (the sidebar button, a back button) means the
+      // pointer is there to click it, so the sidebar must not open over it.
+      const onControl = e.target instanceof Element && e.target.closest(EDGE_IGNORE)
+      if (e.clientX <= EDGE_ZONE && !onControl) { if (!timer) timer = setTimeout(() => setPeek(true), EDGE_DWELL_MS) }
       else { clearTimeout(timer); timer = undefined }
     }
     const away = () => { clearTimeout(timer); timer = undefined }
