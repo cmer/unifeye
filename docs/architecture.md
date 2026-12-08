@@ -629,6 +629,14 @@ couldn't load" (the same words as Next's own page) and sends the error's message
 browser to `POST /api/client-error` (signed-in, CSRF-checked, `write` rate class), which writes them
 to the server log as `browser error` with the user id, cut to size. Nothing is stored.
 
+A live tile that gives up on WebRTC (no connection within the time limit, the connection failed,
+the offer got no answer, or the relay is down) sends what it saw to `POST /api/client-webrtc`
+(same checks), logged as `webrtc failed`: the reason, ICE and connection state, how long it waited
+after the answer, whether the page went to the background meanwhile (phones pause it there), the
+kinds of address the browser found and the relay offered (`udp relay`, `tcp host`, …), the network
+type when the browser tells, the page and the browser. A tab sends at most three a minute, since a
+wall fails many tiles at once. These failures otherwise only reach the person's own Diagnostics.
+
 Every signed-in person can open Diagnostics from the menu on their name in the sidebar
 (`src/ui/diagnostics-dialog.tsx`). It checks how live video reaches this browser and can copy a
 plain-text report. Two routes serve it, both signed-in only:

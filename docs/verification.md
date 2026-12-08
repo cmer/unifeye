@@ -565,6 +565,11 @@ Read from the running stack, its audit log and its logs. Nothing was changed.
   access … before initialization" from a tile's cleanup and showed "This page couldn't load": 12
   times in 4 rounds of opening a camera and going back, mock mode, headless Chrome. After the fix, none.
 - Not yet checked: start-up times on production after this change, and Safari and Firefox.
+- WebRTC failures on an iPhone (tiles on HLS after a failed attempt): production server logs could not
+  say why. MediaMTX logged about 1,250 WebRTC sessions in 3 days with only 2 server-side handshake
+  timeouts, and the TURN relay logged no login or allocation errors, so the failing attempts end in
+  the browser. Browsers now report them to the server log (`webrtc failed`, unit-tested route); no
+  report from the phone has been read yet.
 
 **Live video freezing over WebRTC (2026-11-20, production, real cameras, Chromium; read-only apart from the camera settings named):**
 

@@ -15,7 +15,19 @@ export interface LiveConn {
   source: string | null;
   /** `performance.now()` when the answer was applied. */
   answeredAt: number;
+  /** The kinds of address the browser found ("udp host", "tcp relay", …), for failure reports. */
+  gathered: Set<string>;
+  /** The kinds of address the relay offered in its answer. */
+  offered: Set<string>;
 }
+
+/** "udp relay" from a candidate line: its protocol and type. */
+export function candidateKind(candidate: string) {
+  const f = candidate.replace(/^a=/, "").split(" ");
+  const typ = f.indexOf("typ");
+  return typ > 0 && f[2] ? `${f[2].toLowerCase()} ${f[typ + 1]}` : null;
+}
+const kindsIn = (sdp: string) => new Set(sdp.split(/\r?\n/).filter((l) => l.startsWith("a=candidate:")).map(candidateKind).filter((k): k is string => !!k));
 
 /** Everything the connection carries, as one stream for a video element. */
 export const streamOf = (pc: RTCPeerConnection) => new MediaStream(pc.getReceivers().map((r) => r.track));
@@ -55,7 +67,7 @@ export async function openLive(cameraId: string, quality: "wall" | "focus", rtc:
   try {
     pc.addTransceiver("video", { direction: "recvonly" });
     pc.addTransceiver("audio", { direction: "recvonly" });
-    const found: { candidate: string; sdpMid: string | null }[] = [];
+    const found: { candidate: string; sdpMid: string | null }[] = [], gathered = new Set<string>();
     let conn: LiveConn | undefined = undefined; // set once the answer arrives; read by the candidate handler before then
     let offer = "", sending: Promise<unknown> = Promise.resolve(), queued = false;
     // Candidates come in bursts; one request per burst, in order.
@@ -69,15 +81,19 @@ export async function openLive(cameraId: string, quality: "wall" | "focus", rtc:
     pc.onicecandidate = (e) => {
       const c = e.candidate;
       // Candidates already in the offer that was sent need not go again.
-      if (!c?.candidate || offer.includes(c.candidate)) return;
+      if (!c?.candidate) return;
+      const kind = candidateKind(c.candidate);
+      if (kind) gathered.add(kind);
+      if (offer.includes(c.candidate)) return;
       found.push({ candidate: c.candidate, sdpMid: c.sdpMid });
       if (conn) later();
     };
     await pc.setLocalDescription(await pc.createOffer());
     offer = pc.localDescription!.sdp;
+    for (const k of kindsIn(offer)) gathered.add(k);
     let source: string | null = null;
     const ans = await api<{ sdp: string; location: string | null }>(`/media/live/${cameraId}/whep?q=${quality}`, { method: "POST", raw: offer, onHeaders: (h) => { source = h.get("x-video-source"); } });
-    conn = { pc, resource: ans.location, source, answeredAt: 0 };
+    conn = { pc, resource: ans.location, source, answeredAt: 0, gathered, offered: kindsIn(ans.sdp) };
     try { await pc.setRemoteDescription({ type: "answer", sdp: ans.sdp }); } catch (e) { releaseLive(conn); throw e; }
     conn.answeredAt = performance.now();
     send();
@@ -94,6 +110,41 @@ export function releaseLive(conn: LiveConn) {
   const r = conn.resource;
   conn.resource = null;
   if (r) void api(r.replace(/^\/api/, ""), { method: "DELETE", keepalive: true }).catch(() => {});
+}
+
+// ---- Failure reports ----
+
+let hiddenAt = -1;
+if (typeof document !== "undefined") document.addEventListener("visibilitychange", () => { if (document.hidden) hiddenAt = performance.now(); });
+/** Whether the page was in the background at any point since `t` (`performance.now()`): phones pause it there. */
+export const hiddenSince = (t: number) => (typeof document !== "undefined" && document.hidden) || hiddenAt >= t;
+
+const REPORT_EVERY_MS = 60_000, REPORTS_AT_ONCE = 3;
+let reports: number[] = [];
+
+/**
+ * Sends a failed WebRTC attempt to the server log (`POST /api/client-webrtc`), so a failure on
+ * someone's phone can be looked into without their diagnostics window. A wall fails many tiles at
+ * once, so only a few reports a minute go out.
+ */
+export function reportWebrtcFailure(r: { cameraId: string; quality: "wall" | "focus"; reason: string; conn?: LiveConn; pc?: RTCPeerConnection; startedAt?: number; detail?: string }) {
+  const now = performance.now();
+  reports = reports.filter((t) => now - t < REPORT_EVERY_MS);
+  if (reports.length >= REPORTS_AT_ONCE) return;
+  reports.push(now);
+  const pc = r.conn?.pc ?? r.pc, since = r.conn?.answeredAt || r.startedAt;
+  const net = (navigator as { connection?: { type?: string; effectiveType?: string; rtt?: number } }).connection;
+  void api("/client-webrtc", {
+    method: "POST", record: false, keepalive: true,
+    body: {
+      cameraId: r.cameraId, quality: r.quality, reason: r.reason, detail: r.detail,
+      ice: pc?.iceConnectionState, connection: pc?.connectionState, gathering: pc?.iceGatheringState,
+      waitedMs: since ? Math.round(now - since) : undefined, hidden: since ? hiddenSince(since) : undefined,
+      gathered: r.conn ? [...r.conn.gathered].sort() : undefined, offered: r.conn ? [...r.conn.offered].sort() : undefined,
+      network: net ? [net.type, net.effectiveType, net.rtt != null ? `${net.rtt} ms` : null].filter(Boolean).join(" ") : undefined,
+      page: location.pathname, agent: navigator.userAgent,
+    },
+  }).catch(() => {});
 }
 
 // ---- Connections waiting for a player ----
