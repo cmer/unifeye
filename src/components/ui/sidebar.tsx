@@ -35,6 +35,12 @@ const SIDEBAR_KEYBOARD_SHORTCUT = "b"
 const EDGE_ZONE = 40
 const EDGE_DWELL_MS = 200
 
+/** iPhone and iPad, where a swipe in from the left edge means "go back" (in Safari and in Home Screen apps). iPadOS reports itself as a Mac. */
+function systemOwnsLeftEdge() {
+  const { userAgent, platform, maxTouchPoints } = navigator
+  return /iPhone|iPad|iPod/.test(userAgent) || (platform === "MacIntel" && maxTouchPoints > 1)
+}
+
 type SidebarContextProps = {
   state: "expanded" | "collapsed"
   open: boolean
@@ -111,9 +117,16 @@ function SidebarProvider({
   // eslint-disable-next-line react-hooks/set-state-in-effect -- resets a transient overlay
   React.useEffect(() => { if (open || isMobile) setPeek(false) }, [open, isMobile])
 
-  // Swiping in from the left edge shows the sidebar on touch screens.
+  // Going back or forward closes a sidebar shown over the page.
   React.useEffect(() => {
-    if (isMobile ? openMobile : open || peek) return
+    const close = () => { setOpenMobile(false); setPeek(false) }
+    window.addEventListener("popstate", close)
+    return () => window.removeEventListener("popstate", close)
+  }, [])
+
+  // Swiping in from the left edge shows the sidebar on touch screens, except where that swipe goes back.
+  React.useEffect(() => {
+    if ((isMobile ? openMobile : open || peek) || systemOwnsLeftEdge()) return
     let start: { x: number; y: number } | null = null
     const down = (e: TouchEvent) => {
       const t = e.touches[0]
