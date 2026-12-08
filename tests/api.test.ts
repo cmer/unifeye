@@ -981,3 +981,19 @@ describe("errors reported by the browser", () => {
     logged.mockRestore();
   });
 });
+
+describe("live connections the browser couldn't make", () => {
+  it("logs what the browser saw, cut to size, and needs a session", async () => {
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    const user = f.u.front;
+    const body = { cameraId: "cam", quality: "focus", reason: "timed_out", ice: "checking", waitedMs: 4000.4, hidden: true, gathered: ["udp srflx", "udp relay", 7], offered: ["udp host"], agent: "x".repeat(900), extra: "ignored" };
+    expect((await call(user, "POST", "/client-webrtc", { body })).status).toBe(200);
+    const line = JSON.parse(String(logged.mock.calls.find((c) => String(c[0]).includes("webrtc failed"))?.[0]));
+    expect(line).toMatchObject({ level: "warn", userId: user, reason: "timed_out", ice: "checking", waitedMs: 4000, hidden: true, gathered: ["udp srflx", "udp relay"], offered: ["udp host"] });
+    expect(line.agent).toHaveLength(300);
+    expect(line.extra).toBeUndefined();
+    expect((await call(null, "POST", "/client-webrtc", { body: {} })).status).toBe(401);
+    expect((await call(user, "POST", "/client-webrtc", { body: {}, csrf: false })).status).toBe(403);
+    logged.mockRestore();
+  });
+});
