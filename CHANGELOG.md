@@ -1,5 +1,17 @@
 # CHANGELOG
 
+## 1.9.0 - 2026-12-10
+
+### Added
+- Activity shows everything a camera saw in one event, such as a person and a package together.
+- Activity tells sounds apart, such as smoke alarms, glass breaking and sirens, and shows faces and people lingering. Filter by each one, or by any sound.
+
+### Changed
+- The activity filter lists only what your cameras can detect, grouped into things seen and things heard.
+
+### Fixed
+- When the recorder fails to send a camera's picture, live video now tries again and starts on its own, instead of spinning for as long as anyone kept watching.
+
 ## 1.8.0 - 2026-12-07
 
 ### Changed
