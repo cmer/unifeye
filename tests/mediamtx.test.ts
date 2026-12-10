@@ -57,7 +57,8 @@ describe("MediaMTX adapter: control API", () => {
     const src = { kind: "rtsp" as const, url: "rtsps://nvr/secret", tlsFingerprint: "AB:CD", retimeAudio: true };
     await relay.ensureStream("c_cam1_focus", src);
     expect(lines()).toEqual(["POST /v3/config/paths/add/c_cam1_focus_src", "POST /v3/config/paths/add/c_cam1_focus"]);
-    expect(JSON.parse(seen[0].body)).toEqual({ source: "rtsps://nvr/secret", sourceOnDemand: true, sourceOnDemandStartTimeout: "15s", sourceOnDemandCloseAfter: "60s", rtspTransport: "tcp", sourceFingerprint: "AB:CD" });
+    // The internal path closes as soon as FFmpeg stops, so a restarted FFmpeg gets a new connection to the recorder.
+    expect(JSON.parse(seen[0].body)).toEqual({ source: "rtsps://nvr/secret", sourceOnDemand: true, sourceOnDemandStartTimeout: "15s", sourceOnDemandCloseAfter: "1s", rtspTransport: "tcp", sourceFingerprint: "AB:CD" });
     const pub = JSON.parse(seen[1].body);
     expect(pub).toMatchObject({ source: "publisher", runOnDemandRestart: true, runOnDemandStartTimeout: "15s", runOnDemandCloseAfter: "60s" });
     expect(pub.runOnDemand).toContain("-i rtsp://unifeye-publisher:api@127.0.0.1:$RTSP_PORT/c_cam1_focus_src ");
