@@ -48,6 +48,15 @@ export const KEEP_OPEN = "60s";
  * the viewer was dropped and the player fell back to HLS, about 18 s in all.
  */
 export const START_TIMEOUT = "15s";
+/**
+ * How long `<name>_src` stays open after the retiming FFmpeg stops reading it. That FFmpeg is its
+ * only reader, and `<name>` already keeps it running for `KEEP_OPEN`, so lingering here buys nothing.
+ * It must be short: the recorder sometimes answers a new connection with sound but never any video
+ * (seen on ONVIF cameras in Protect 7.3). FFmpeg then gives up after its 10 s probe and MediaMTX
+ * restarts it 5 s later; with a 60 s linger the restarted FFmpeg found the same dead connection, so
+ * the camera spun for as long as anyone kept trying. Closing at once makes every retry a new connection.
+ */
+export const SRC_CLOSE_AFTER = "1s";
 
 /**
  * Where an FFmpeg that MediaMTX runs on demand publishes the path it was started for: MediaMTX's own
@@ -264,11 +273,11 @@ export class MediaMtxRelay implements Relay {
    * Readers only ever get tickets for `<name>`; the hook admits nobody but that FFmpeg to `_src`.
    */
   async ensureStream(name: string, src: LiveSource) {
-    const pull = (url: string, fp?: string) => ({ source: url, sourceOnDemand: true, sourceOnDemandStartTimeout: START_TIMEOUT, sourceOnDemandCloseAfter: KEEP_OPEN, rtspTransport: "tcp", ...(fp ? { sourceFingerprint: fp } : {}) });
+    const pull = (url: string, fp: string | undefined, closeAfter: string) => ({ source: url, sourceOnDemand: true, sourceOnDemandStartTimeout: START_TIMEOUT, sourceOnDemandCloseAfter: closeAfter, rtspTransport: "tcp", ...(fp ? { sourceFingerprint: fp } : {}) });
     const run = (command: string) => ({ source: "publisher", runOnDemand: command, runOnDemandRestart: true, runOnDemandStartTimeout: START_TIMEOUT, runOnDemandCloseAfter: KEEP_OPEN });
     const paths: [string, object][] = src.kind === "command" ? [[name, run(src.command)]]
-      : src.retimeAudio ? [[`${name}${SRC_SUFFIX}`, pull(src.url, src.tlsFingerprint)], [name, run(retimeCommand(name))]]
-      : [[name, pull(src.url, src.tlsFingerprint)]];
+      : src.retimeAudio ? [[`${name}${SRC_SUFFIX}`, pull(src.url, src.tlsFingerprint, SRC_CLOSE_AFTER)], [name, run(retimeCommand(name))]]
+      : [[name, pull(src.url, src.tlsFingerprint, KEEP_OPEN)]];
     const hash = this.hashPaths(paths);
     this.configs.set(name, paths);
     if (this.known.get(name) === hash) return;

@@ -548,6 +548,19 @@ Read from the running stack, its audit log and its logs. Nothing was changed.
   `-fpsprobesize 0`, it was ready in 3.1 to 4.0 s over four cold starts with no failures. Not yet
   checked in the Compose stack.
 
+**Recorder connections with no video (2026-12-10, real UNVR G2 Pro, Protect 7.3.74, read-only):**
+
+- After a PoE switch restart power-cycled every camera, the recorder's RTSPS stream for 14 of 41 ONVIF
+  cameras answered 40 to 100 % of new connections with the usual SDP and sound but not one video
+  packet (no video RTP or RTCP on the connection) for as long as it stayed open; other connections to
+  the same camera played normally. Recordings kept advancing. Checked with `ffprobe` from outside
+  Unifeye, so the relay is not involved in the fault.
+- Reproduced with MediaMTX 1.21.4 and Unifeye's two-path setup for one such camera: `_src` came up
+  "online, 3 tracks", the retiming FFmpeg exited 234 after its 10 s probe, and over 90 s of reader
+  retries MediaMTX opened only one connection to the recorder, so the stream never started. With
+  `_src` closing 1 s after its reader, every FFmpeg restart opened a new connection and the camera
+  played once the recorder gave a good one. Not yet checked in production.
+
 **Live start-up time (2026-12-07):**
 
 - Production MediaMTX logs over 72 hours (read-only): 287 cold starts of the retiming FFmpeg took

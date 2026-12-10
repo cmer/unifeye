@@ -529,7 +529,10 @@ camera's first audio track and re-encodes it to AAC (for HLS) and Opus (for WebR
 counted from the samples, then publishes `<path>`, which is what readers get tickets for. FFmpeg
 probes until it has seen the first video frame (up to 10 s), because on a cold start the camera's
 sound arrives seconds before its picture; a shorter probe made FFmpeg exit and MediaMTX wait 5 s to
-retry. It adds one small FFmpeg process per stream being watched. Cameras
+retry. `<path>_src` closes one second after FFmpeg stops reading it (`SRC_CLOSE_AFTER`), not after
+`KEEP_OPEN`: the recorder sometimes answers a new connection with sound and no video at all, and a
+lingering `_src` handed that same dead connection to every restarted FFmpeg, so the camera never
+started. Closing at once makes each restart a new connection. It adds one small FFmpeg process per stream being watched. Cameras
 without a microphone are pulled directly, as before.
 
 MediaMTX lists both sound tracks in its top HLS playlist as choices in one group, and adds "opus"
