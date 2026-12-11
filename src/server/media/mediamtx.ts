@@ -43,20 +43,25 @@ export function authorizeHook(secret: string | null, b: HookBody, admit: (r: Rea
  */
 export const KEEP_OPEN = "60s";
 /**
- * How long a viewer waits for a stream to start. Longer than the retiming FFmpeg's probe ceiling
- * (`retimeCommand`, 10 s): at MediaMTX's default, also 10 s, a slow first keyframe lost the race,
- * the viewer was dropped and the player fell back to HLS, about 18 s in all.
+ * How long a viewer waits for a stream to start. Long enough for the retiming FFmpeg's fast retry
+ * loop (`retimeCommand`, 4.5 s probe + 0.5 s pause) to try up to four fresh recorder connections
+ * within one request when Protect 7.3 answers with audio and no video.
  */
-export const START_TIMEOUT = "15s";
+export const START_TIMEOUT = "20s";
+/**
+ * How long Unifeye waits for MediaMTX to answer a live-stream setup request (WHEP offer or HLS
+ * playlist). Longer than `START_TIMEOUT` (20 s) so a camera that fails to start gets MediaMTX's
+ * own answer instead of timing out the fetch and marking the relay unreachable.
+ */
+export const STREAM_FETCH_TIMEOUT_MS = 25_000;
 /**
  * How long `<name>_src` stays open after the retiming FFmpeg stops reading it. That FFmpeg is its
  * only reader, and `<name>` already keeps it running for `KEEP_OPEN`, so lingering here buys nothing.
- * It must be short: the recorder sometimes answers a new connection with sound but never any video
- * (seen on ONVIF cameras in Protect 7.3). FFmpeg then gives up after its 10 s probe and MediaMTX
- * restarts it 5 s later; with a 60 s linger the restarted FFmpeg found the same dead connection, so
- * the camera spun for as long as anyone kept trying. Closing at once makes every retry a new connection.
+ * It must be shorter than the retry pause in `retimeCommand` (0.5 s): the recorder sometimes answers
+ * a new connection with sound but never any video (seen on ONVIF cameras in Protect 7.3). Closing at
+ * once makes every retry open a fresh connection to the recorder.
  */
-export const SRC_CLOSE_AFTER = "1s";
+export const SRC_CLOSE_AFTER = "200ms";
 
 /**
  * Where an FFmpeg that MediaMTX runs on demand publishes the path it was started for: MediaMTX's own
@@ -69,22 +74,23 @@ export function commandPublishUrl() {
 
 /**
  * The FFmpeg that MediaMTX runs to publish `<name>` from `<name>_src`. `$RTSP_PORT` and `$MTX_PATH`
- * are filled in by MediaMTX. The probe must last until the first video frame: on a cold start the
- * camera's sound arrives a few seconds before its picture, and a short probe (half a second) ended on
- * sound alone, so FFmpeg exited ("dimensions not set") and MediaMTX retried only after a 5 s pause,
- * often too late for the reader. A 10 s ceiling still ends as soon as every track is known, and
- * `-fpsprobesize 0` skips waiting for 20 frames to guess a frame rate. `asetpts=N/SR/TB`
- * ignores the camera's audio timestamps and counts samples instead. The camera's first audio track
- * is used (AAC on Protect, present on every camera with a microphone); `?` makes it optional.
+ * are filled in by MediaMTX (MediaMTX expands `$VAR` itself before running the command, so the
+ * shell wrapper uses no other `$` variables). On a working cold start the first keyframe arrives in
+ * 1 to 5 s (median 2 s), so a 4.5 s probe catches real streams while bailing out quickly when the
+ * recorder sends audio with no video (Protect 7.3 ONVIF). Retrying in the wrapper after a 0.5 s
+ * pause (past `SRC_CLOSE_AFTER`) opens a fresh recorder connection right away instead of waiting
+ * for MediaMTX's 5 s restart delay, fitting up to four tries inside `START_TIMEOUT`. `trap` ensures
+ * MediaMTX's SIGINT/SIGTERM stops both the shell and FFmpeg cleanly.
  */
 function retimeCommand(name: string) {
-  return [
-    "ffmpeg -hide_banner -loglevel error -analyzeduration 10000000 -probesize 10000000 -fpsprobesize 0",
+  const ffmpeg = [
+    "ffmpeg -hide_banner -loglevel error -analyzeduration 4500000 -probesize 10000000 -fpsprobesize 0",
     `-rtsp_transport tcp -i rtsp://${MTX_PUBLISH_USER}:${encodeURIComponent(config().MEDIAMTX_API_SECRET ?? "")}@127.0.0.1:$RTSP_PORT/${name}${SRC_SUFFIX}`,
     "-map 0:v:0 -map 0:a:0? -map 0:a:0? -c:v copy -filter:a asetpts=N/SR/TB",
     "-c:a:0 aac -b:a:0 48k -c:a:1 libopus -b:a:1 48k",
     `-f rtsp -rtsp_transport tcp ${commandPublishUrl()}`,
   ].join(" ");
+  return `sh -c 'trap "trap - INT TERM; kill -TERM 0; exit 0" INT TERM; while :; do ${ffmpeg} && exit 0; sleep 0.5; done'`;
 }
 
 /**
@@ -286,7 +292,7 @@ export class MediaMtxRelay implements Relay {
   }
 
   async whepCreate(stream: string, ticket: string, sdpOffer: string): Promise<WhepAnswer> {
-    const run = () => fetch(`${config().MEDIAMTX_WHEP_URL}/${stream}/whep`, { method: "POST", headers: { "content-type": "application/sdp", authorization: `Bearer ${ticket}` }, body: sdpOffer, signal: AbortSignal.timeout(20_000) }).catch(() => { throw this.unreachable(); });
+    const run = () => fetch(`${config().MEDIAMTX_WHEP_URL}/${stream}/whep`, { method: "POST", headers: { "content-type": "application/sdp", authorization: `Bearer ${ticket}` }, body: sdpOffer, signal: AbortSignal.timeout(STREAM_FETCH_TIMEOUT_MS) }).catch(() => { throw this.unreachable(); });
     const r = await this.repair(await run(), run, stream);
     if (r.status === 404) { this.known.delete(stream); return { outcome: "no_stream" }; }
     if (r.status !== 201) return { outcome: "failed" };
@@ -310,7 +316,7 @@ export class MediaMtxRelay implements Relay {
     const once = async (file: string, search: string, ticket: string): Promise<Response | null> => {
       let url = `${config().MEDIAMTX_HLS_URL}/${stream}/${file}${search}`;
       for (let hop = 0; hop < 4; hop++) {
-        const r = await fetch(url, { redirect: "manual", headers: { authorization: `Bearer ${ticket}`, ...(cookie ? { cookie } : {}) }, signal: AbortSignal.timeout(15_000) }).catch(() => { throw this.unreachable(); });
+        const r = await fetch(url, { redirect: "manual", headers: { authorization: `Bearer ${ticket}`, ...(cookie ? { cookie } : {}) }, signal: AbortSignal.timeout(STREAM_FETCH_TIMEOUT_MS) }).catch(() => { throw this.unreachable(); });
         const set = r.headers.getSetCookie?.() ?? [];
         if (set.length) cookie = set.map((s) => s.split(";")[0]).join("; ");
         if (r.status >= 300 && r.status < 400 && r.headers.get("location")) { url = new URL(r.headers.get("location")!, url).toString(); continue; }

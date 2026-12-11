@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import {
-  camerasFor, cameraIdIn, fmtMbps, perStreamMbps, clearDiagnostics, clockOffset, codecName, filterCandidates, formatReport, groupRefusals, inboundVideo, mayReleaseHls, median,
+  camerasFor, cameraIdIn, fmtMbps, perStreamMbps, clearDiagnostics, clockOffset, codecName, filterCandidates, formatReport, groupRefusals, inboundVideo, liveTestProblems, mayReleaseHls, median,
   browserRow, isOutdated, parsePlaylist, parseUserAgent, pickTestStream, problemLog, recordProblem, recordRequestFailure, refusalsSince, refusalText, REFUSAL_WINDOW_MS,
   relayRow, relayTransport, routeLabel, transportLabel, selectedPair, shortenPath, verdict, versionRow, type RelayProbe, type Stat,
 } from "@/ui/diagnostics";
@@ -82,6 +82,33 @@ describe("the verdict", () => {
     expect(verdict([], { running: true }).status).toBe("pending");
     expect(verdict([], { running: false, tookMs: 6200 })).toEqual({ status: "ok", title: "Everything looks good", text: "Checked just now. Took 6 seconds." });
     expect(verdict(["server_unreachable"], { running: true }).title).toBe("Can't reach Unifeye"); // a problem shows at once
+  });
+  it("flags live test failures instead of reporting everything looks good when WebRTC errors and HLS fails", () => {
+    const err = { ok: false, reason: "error" as const };
+    const blocked = { ok: false, reason: "blocked" as const };
+    const ok = { ok: true };
+    const hlsFail = { ok: false, status: 0 };
+    const hls429 = { ok: false, status: 429 };
+
+    // Both WebRTC tests errored (e.g. HTTP 502) and HLS timed out: severe verdict, not "Everything looks good".
+    const bothFailed = liveTestProblems({ udp: err, tcp: err, hls: hlsFail, relayOnly: false, paused: false });
+    expect(bothFailed).toEqual(["live_test_failed"]);
+    expect(verdict(bothFailed, { running: false })).toMatchObject({ status: "bad", title: "Live video couldn't start" });
+
+    // WebRTC errored while HLS worked: warning verdict.
+    const webrtcErr = liveTestProblems({ udp: err, tcp: err, hls: ok, relayOnly: false, paused: false });
+    expect(webrtcErr).toEqual(["webrtc_failed"]);
+    expect(verdict(webrtcErr, { running: false })).toMatchObject({ status: "warn", title: "WebRTC couldn't be tested" });
+
+    // Relay-only mode skipped WebRTC (relay down) and HLS also failed: severe verdict.
+    expect(liveTestProblems({ udp: { ok: false, reason: "skipped" }, hls: hlsFail, relayOnly: true, paused: false })).toEqual(["live_test_failed"]);
+
+    // Network blocks still produce the network-specific verdicts.
+    expect(liveTestProblems({ udp: blocked, tcp: blocked, hls: hlsFail, relayOnly: false, paused: false })).toEqual(["no_live_video"]);
+    expect(liveTestProblems({ udp: blocked, tcp: blocked, hls: ok, relayOnly: false, paused: false })).toEqual(["webrtc_blocked"]);
+    expect(liveTestProblems({ udp: blocked, tcp: ok, hls: ok, relayOnly: false, paused: false })).toEqual(["webrtc_tcp_only"]);
+    expect(liveTestProblems({ udp: ok, tcp: ok, hls: hlsFail, relayOnly: false, paused: false })).toEqual(["hls_failed"]);
+    expect(liveTestProblems({ udp: ok, tcp: ok, hls: hls429, relayOnly: false, paused: false })).toEqual([]);
   });
 });
 
@@ -178,6 +205,14 @@ describe("choosing the stream to test", () => {
     expect(pickTestStream(cams, [], [{ cameraId: "b", quality: "wall" }])).toEqual({ cameraId: "b", quality: "wall", alreadyOpen: true });
     expect(pickTestStream(cams, [], [])).toEqual({ cameraId: "a", quality: "wall", alreadyOpen: false });
     expect(pickTestStream([cams[2]], [], [])).toBeNull();
+  });
+  it("avoids a tile that is struggling to connect when a playing tile or another camera is available", () => {
+    // Wall with one connecting tile and one playing tile: pick the playing tile.
+    expect(pickTestStream(cams, [{ cameraId: "a", quality: "wall" }], [{ cameraId: "a", quality: "wall", state: "connecting" }, { cameraId: "b", quality: "wall", state: "playing" }])).toEqual({ cameraId: "b", quality: "wall", alreadyOpen: true });
+    // Single camera page stuck connecting (already holding a focus slot): test another online camera instead.
+    expect(pickTestStream(cams, [{ cameraId: "a", quality: "focus" }], [{ cameraId: "a", quality: "focus", state: "connecting" }])).toEqual({ cameraId: "b", quality: "wall", alreadyOpen: false });
+    // Only one online camera and it is struggling: still fall back to it.
+    expect(pickTestStream([cams[0]], [{ cameraId: "a", quality: "focus" }], [{ cameraId: "a", quality: "focus", state: "connecting" }])).toEqual({ cameraId: "a", quality: "focus", alreadyOpen: true });
   });
   it("releases an HLS stream only if the test opened it and no tile here has started it since", () => {
     expect(mayReleaseHls({ cameraId: "a", quality: "wall", alreadyOpen: true }, [])).toBe(false);
