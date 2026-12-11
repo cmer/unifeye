@@ -1,5 +1,11 @@
 # CHANGELOG
 
+## 1.9.1 - 2026-12-11
+
+### Fixed
+- Diagnostics no longer says everything looks good when live video fails to start, and avoids testing a camera that is stuck connecting.
+- Live video retries quickly with fresh recorder connections when the recorder sends sound without a picture, so affected cameras start without failing first.
+
 ## 1.9.0 - 2026-12-10
 
 ### Added
