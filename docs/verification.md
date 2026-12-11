@@ -559,7 +559,16 @@ Read from the running stack, its audit log and its logs. Nothing was changed.
   "online, 3 tracks", the retiming FFmpeg exited 234 after its 10 s probe, and over 90 s of reader
   retries MediaMTX opened only one connection to the recorder, so the stream never started. With
   `_src` closing 1 s after its reader, every FFmpeg restart opened a new connection and the camera
-  played once the recorder gave a good one. Not yet checked in production.
+  played once the recorder gave a good one.
+- In production (2026-12-11), a 10 s probe plus MediaMTX's 5 s restart delay still hit the 15 s
+  `START_TIMEOUT` on every single bad connection (so one request only ever got one try, returning
+  HTTP 502 on WHEP and timing out the 15 s HLS fetch as 503 `relay_unavailable`). Probing one
+  affected camera on the real UNVR 8 times with a 3.5 s probe showed 2 of 8 connections succeeding in
+  2.3 to 2.6 s and 6 returning zero video packets. Wrapping FFmpeg in a `sh -c` retry loop (4.5 s
+  probe, 0.5 s pause, `SRC_CLOSE_AFTER = "200ms"`, `START_TIMEOUT = "20s"`, fetch timeout 25 s) was
+  checked against MediaMTX 1.21.4 on macOS: failing twice with exit 234 recovered on the third try
+  inside one reader request, and `not needed by anyone` / `timed out` left zero orphan `sh` or
+  `ffmpeg` processes.
 
 **Live start-up time (2026-12-07):**
 

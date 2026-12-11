@@ -19,7 +19,7 @@ import { api, ApiError, fmtShort, previewToken, type Camera } from "./api";
 import { useApp } from "./app";
 import {
   browserRow, camerasFor, routeLabel, transportLabel, viaRelay, clockOffset, codecName, filterCandidates, fmtMbps, fmtMs, formatReport, groupRefusals, inboundVideo,
-  liveTiles, mayReleaseHls, relayRow, median, MIN_STREAM_MBPS, perStreamMbps, parsePlaylist, pickTestStream, problemLog, refusalsSince, refusalText, REFUSAL_WINDOW_MS, selectedPair, statList,
+  liveTestProblems, liveTiles, mayReleaseHls, relayRow, median, MIN_STREAM_MBPS, perStreamMbps, parsePlaylist, pickTestStream, problemLog, refusalsSince, refusalText, REFUSAL_WINDOW_MS, selectedPair, statList,
   verdict, versionRow, type CheckRow, type Pair, type ProblemEntry, type RelayProbe, type ProblemId, type Section, type Stat, type Status, type TestStream, type TileInfo, type UpdateInfo,
 } from "./diagnostics";
 import { resumeWebrtc, webrtcPause } from "./live";
@@ -196,7 +196,8 @@ const fileOf = (uri: string) => { const u = new URL(uri, "http://x/hls/q/"); ret
 async function hlsTest(s: TestStream, signal: AbortSignal): Promise<HlsResult> {
   const base = `/media/live/${s.cameraId}/hls/${s.quality}`, steps: { name: string; t: Timed }[] = [], t0 = performance.now();
   let opened = false;
-  const step = async (name: string, file: string, read: "text" | "bytes") => { const t = await timed(`${base}/${file}`, signal, read, 15_000); steps.push({ name, t }); return t; };
+  // Longer than the server's 25 s relay fetch timeout so a failing camera returns its HTTP error rather than aborting early.
+  const step = async (name: string, file: string, read: "text" | "bytes") => { const t = await timed(`${base}/${file}`, signal, read, 27_000); steps.push({ name, t }); return t; };
   try {
     const top = await step("Playlist", "index.m3u8", "text");
     opened = top.status !== 429 && top.status !== 404 && top.status !== 401;
@@ -282,7 +283,8 @@ function describeTile(t: TileInfo, before: Stat[] | null, now: Stat[] | null): P
 
 // ---- rows ------------------------------------------------------------------------------------------
 const pending = (id: string, label: string): CheckRow => ({ id, label, status: "pending", value: "Checking…" });
-const failedRow = (id: string, label: string, f: Failed, what = "Couldn't check"): CheckRow => ({ id, label, status: "warn", value: what, detail: f.status === 429 ? "Checked too often. Try again in a minute." : f.status === 0 ? "No answer from the server." : `HTTP ${f.status}${f.code ? ` ${f.code}` : ""}`, tech: [`status ${f.status}${f.code ? ` ${f.code}` : ""}${f.requestId ? ` request ${f.requestId}` : ""}`] });
+const httpCode = (status: number, code?: string) => `HTTP ${status}${code && code !== "error" ? ` ${code}` : ""}`;
+const failedRow = (id: string, label: string, f: Failed, what = "Couldn't check"): CheckRow => ({ id, label, status: "warn", value: what, detail: f.status === 429 ? "Checked too often. Try again in a minute." : f.status === 0 ? "No answer from the server." : httpCode(f.status, f.code), tech: [`status ${f.status}${f.code ? ` ${f.code}` : ""}${f.requestId ? ` request ${f.requestId}` : ""}`] });
 const isFailed = (x: unknown): x is Failed => !!x && typeof x === "object" && "failed" in x;
 const n = (x: number) => x.toLocaleString("en-US");
 
@@ -298,7 +300,7 @@ function webrtcRow(id: "udp" | "tcp", r: WebrtcResult | undefined, label = `WebR
   if (r.reason === "refused") return { id, label, status: "warn", value: "Refused (HTTP 429)", detail: `${r.code ?? "rate_limited"} · not tested. Try again in a minute.`, tech };
   if (r.reason === "no_candidates") return { id, label, status: id === "tcp" ? "warn" : "bad", value: "Not offered", detail: `The server offered no ${id.toUpperCase()} address.`, tech };
   if (r.reason === "blocked") return { id, label, status: "bad", value: "Blocked", detail: `No reply${r.ports?.[0] ? ` from port ${r.ports[0]}` : ""} after ${fmtMs(r.waitedMs ?? 0)} · ICE ${r.iceState}`, tech };
-  return { id, label, status: "warn", value: "Couldn't test", detail: r.status ? `HTTP ${r.status} ${r.code ?? ""}`.trim() : r.message, tech };
+  return { id, label, status: "warn", value: "Couldn't test", detail: r.status ? httpCode(r.status, r.code) : r.message, tech };
 }
 
 function hlsRow(r: HlsResult | undefined): CheckRow {
@@ -308,7 +310,7 @@ function hlsRow(r: HlsResult | undefined): CheckRow {
   const short = r.steps.filter((s) => s.name !== "Video playlist").map((s) => `${s.name} ${s.t.status || "no answer"} in ${fmtMs(s.t.ms)}`).join(" · ");
   if (r.ok) return { id: "hls", label, status: "ok", value: `Working · ready in ${fmtMs(r.totalMs)}`, detail: short, tech };
   if (r.t.status === 429) return { id: "hls", label, status: "warn", value: "Refused (HTTP 429)", detail: `${r.t.code ?? "rate_limited"} · not tested. Try again in a minute.`, tech };
-  return { id: "hls", label, status: "bad", value: `${r.step} failed`, detail: r.t.status ? `HTTP ${r.t.status}${r.t.code ? ` ${r.t.code}` : ""} after ${fmtMs(r.t.ms)}` : `${r.t.code === "timed_out" ? "Timed out" : "No answer"} after ${fmtMs(r.t.ms)}`, tech };
+  return { id: "hls", label, status: "bad", value: `${r.step} failed`, detail: r.t.status ? `${httpCode(r.t.status, r.t.code)} after ${fmtMs(r.t.ms)}` : `${r.t.code === "timed_out" ? "Timed out" : "No answer"} after ${fmtMs(r.t.ms)}`, tech };
 }
 
 function codecRow(c: Codecs | undefined): CheckRow {
@@ -375,20 +377,18 @@ function build(r: Results, running: boolean, tz: string, onTryNow: () => void) {
   else {
     if (relayOnly) live.push(webrtcRow("udp", r.udp, "WebRTC"));
     else live.push(webrtcRow("udp", r.udp), webrtcRow("tcp", r.tcp));
-    const udpOk = r.udp?.ok, tcpOk = r.tcp?.ok;
-    const blocked = (x?: WebrtcResult) => !!x && !x.ok && (x.reason === "blocked" || x.reason === "no_candidates");
-    const webrtcDown = blocked(r.udp) && (relayOnly || blocked(r.tcp));
-    if (webrtcDown) problems.add("webrtc_blocked");
-    else if (blocked(r.udp) && tcpOk) problems.add("webrtc_tcp_only");
-    if (pause && (udpOk || tcpOk)) problems.add("webrtc_paused");
     if (pause) {
       const left = Math.max(1, Math.ceil((pause.until - Date.now()) / 60_000));
       live.push({ id: "paused", label: "WebRTC paused", status: "warn", value: `Using HLS for ${left} more minute${left === 1 ? "" : "s"}`, detail: `Set after a connection failed at ${fmtShort(pause.until - pause.lengthMs, tz)}`, action: { label: "Try now", run: onTryNow } });
     }
     live.push(hlsRow(r.hls));
-    const hlsBad = !!r.hls && !r.hls.ok && r.hls.t.status !== 429;
-    if (hlsBad && webrtcDown) { problems.delete("webrtc_blocked"); problems.add("no_live_video"); }
-    else if (hlsBad && (udpOk || tcpOk)) problems.add("hls_failed");
+    for (const id of liveTestProblems({
+      udp: r.udp && { ok: r.udp.ok, reason: r.udp.ok ? undefined : r.udp.reason },
+      tcp: r.tcp && { ok: r.tcp.ok, reason: r.tcp.ok ? undefined : r.tcp.reason },
+      hls: r.hls && { ok: r.hls.ok, status: r.hls.ok ? 200 : r.hls.t.status },
+      relayOnly,
+      paused: !!pause,
+    })) problems.add(id);
   }
   const codec = codecRow(r.codecs);
   if (codec.status === "bad") problems.add("no_h264");

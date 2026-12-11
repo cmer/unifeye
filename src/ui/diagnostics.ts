@@ -234,6 +234,7 @@ export const PROBLEMS = {
   recorder_down: { title: "The recorder isn't connected", hint: "Video and activity are unavailable until it's back. Your administrator can check the recorder.", short: "the recorder isn't connected", severe: true },
   relay_down: { title: "Live video isn't available right now", hint: "The live video service isn't answering. Recordings still work. Let your administrator know.", short: "the live video service isn't answering", severe: true },
   no_live_video: { title: "Live video can't get through on this network", hint: "Neither WebRTC nor HLS worked. Try another network, or let your administrator know.", short: "live video can't get through", severe: true },
+  live_test_failed: { title: "Live video couldn't start", hint: "The tested camera didn't send live video. Check another camera, or let your administrator know.", short: "live video couldn't start", severe: true },
   streams_full: { title: "This browser has too many streams open", hint: "Close other Unifeye tabs or windows to free some up.", short: "this browser has too many streams open", severe: true },
   browser_unsupported: { title: "This browser can't play live video", hint: "Try a current version of Chrome, Edge, Firefox or Safari.", short: "this browser can't play live video", severe: true },
   autoplay_blocked: { title: "Video can't start on its own here", hint: "Turn off Low Power Mode, or let this site play video automatically in your browser's settings.", short: "video can't start on its own", severe: true },
@@ -243,6 +244,7 @@ export const PROBLEMS = {
   turn_down: { title: "The video relay isn't answering", hint: "Live video plays a few seconds behind until it's back. Let your administrator know.", short: "the video relay isn't answering", severe: false },
   turn_unreachable: { title: "This network blocks the video relay", hint: "Live video plays a few seconds behind here. Try another network, or let your administrator know.", short: "the video relay is blocked here", severe: false },
   webrtc_blocked: { title: "WebRTC can't get through on this network", hint: "Cameras still play over HLS, a few seconds behind.", short: "WebRTC is blocked", severe: false },
+  webrtc_failed: { title: "WebRTC couldn't be tested", hint: "HLS worked, so video still plays a few seconds behind. Check again in a moment.", short: "WebRTC couldn't be tested", severe: false },
   hls_failed: { title: "HLS isn't working", hint: "WebRTC works, so video still plays here. Let your administrator know.", short: "HLS isn't working", severe: false },
   slow_download: { title: "This connection is slow for live video", hint: "Fewer cameras at once will play more smoothly.", short: "the connection is slow", severe: false },
   webrtc_tcp_only: { title: "WebRTC only works over TCP here", hint: "Video plays, but may lag a little on a busy network.", short: "WebRTC only works over TCP", severe: false },
@@ -361,17 +363,66 @@ export function inboundVideo(now: readonly Stat[], before: readonly Stat[] | nul
   };
 }
 
+/**
+ * Problems raised by the WebRTC (UDP/TCP) and HLS test results. Keeps network blocks distinct from
+ * server/camera errors so a camera that couldn't start never reports "Everything looks good" or
+ * blames the viewer's network.
+ */
+export function liveTestProblems(r: {
+  udp?: { ok: boolean; reason?: "refused" | "blocked" | "no_candidates" | "error" | "skipped" };
+  tcp?: { ok: boolean; reason?: "refused" | "blocked" | "no_candidates" | "error" | "skipped" };
+  hls?: { ok: boolean; status?: number };
+  relayOnly: boolean;
+  paused: boolean;
+}): ProblemId[] {
+  const out: ProblemId[] = [];
+  const udpOk = !!r.udp?.ok, tcpOk = !!r.tcp?.ok, webrtcOk = udpOk || tcpOk;
+  const blocked = (x?: { ok: boolean; reason?: string }) => !!x && !x.ok && (x.reason === "blocked" || x.reason === "no_candidates");
+  const errored = (x?: { ok: boolean; reason?: string }) => !!x && !x.ok && x.reason === "error";
+  const webrtcBlocked = blocked(r.udp) && (r.relayOnly || blocked(r.tcp));
+  const webrtcDone = !!r.udp && (r.relayOnly || !!r.tcp);
+  const webrtcErrored = webrtcDone && !webrtcOk && (errored(r.udp) || (!r.relayOnly && errored(r.tcp)));
+  const hlsBad = !!r.hls && !r.hls.ok && r.hls.status !== 429;
+
+  if (r.paused && webrtcOk) out.push("webrtc_paused");
+  if (hlsBad) {
+    if (webrtcBlocked) out.push("no_live_video");
+    else if (webrtcOk) {
+      if (blocked(r.udp) && tcpOk) out.push("webrtc_tcp_only");
+      out.push("hls_failed");
+    } else if (webrtcDone) out.push("live_test_failed");
+    return out;
+  }
+  if (webrtcBlocked) out.push("webrtc_blocked");
+  else if (blocked(r.udp) && tcpOk) out.push("webrtc_tcp_only");
+  else if (webrtcErrored) out.push("webrtc_failed");
+  return out;
+}
+
 // ---- which stream the live tests use --------------------------------------------------------
 export interface TestStream { cameraId: string; quality: "wall" | "focus"; alreadyOpen: boolean }
 /**
- * A stream for the WebRTC and HLS tests. One this session already holds comes first, so the test
- * takes no extra slot from the stream limit; then one a tile here is starting; then any online camera.
+ * A stream for the WebRTC and HLS tests. A playing tile comes first (proven working and already
+ * open, so the test takes no extra slot); then another held stream not struggling on this page;
+ * then another online camera so a single broken camera doesn't fail the whole transport test; and
+ * finally the struggling camera itself if no other camera is available.
  */
-export function pickTestStream(cams: readonly { id: string; online: boolean; hasLive: boolean }[], held: readonly { cameraId: string; quality: "wall" | "focus" }[], tilesHere: readonly { cameraId: string; quality: "wall" | "focus" }[]): TestStream | null {
+export function pickTestStream(
+  cams: readonly { id: string; online: boolean; hasLive: boolean }[],
+  held: readonly { cameraId: string; quality: "wall" | "focus" }[],
+  tilesHere: readonly { cameraId: string; quality: "wall" | "focus"; state?: string }[],
+): TestStream | null {
   const ok = new Set(cams.filter((c) => c.online && c.hasLive).map((c) => c.id));
-  const from = (l: readonly { cameraId: string; quality: "wall" | "focus" }[]) => l.find((x) => ok.has(x.cameraId) && x.quality === "wall") ?? l.find((x) => ok.has(x.cameraId));
-  const h = from(held) ?? from(tilesHere);
+  const from = <T extends { cameraId: string; quality: "wall" | "focus" }>(l: readonly T[]) => l.find((x) => ok.has(x.cameraId) && x.quality === "wall") ?? l.find((x) => ok.has(x.cameraId));
+  const playing = from(tilesHere.filter((t) => t.state === "playing"));
+  if (playing) return { cameraId: playing.cameraId, quality: playing.quality, alreadyOpen: true };
+  const struggling = new Set(tilesHere.filter((t) => t.state && t.state !== "playing").map((t) => t.cameraId));
+  const h = from(held.filter((x) => !struggling.has(x.cameraId))) ?? from(tilesHere.filter((x) => !struggling.has(x.cameraId)));
   if (h) return { cameraId: h.cameraId, quality: h.quality, alreadyOpen: true };
+  const other = cams.find((x) => ok.has(x.id) && !struggling.has(x.id));
+  if (other) return { cameraId: other.id, quality: "wall", alreadyOpen: false };
+  const fallback = from(held) ?? from(tilesHere);
+  if (fallback) return { cameraId: fallback.cameraId, quality: fallback.quality, alreadyOpen: true };
   const c = cams.find((x) => ok.has(x.id));
   return c ? { cameraId: c.id, quality: "wall", alreadyOpen: false } : null;
 }
