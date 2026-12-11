@@ -159,6 +159,37 @@ describe("fetchRecorded", () => {
     expect(r.entries.map((e) => [e.kind, e.at, e.len])).toEqual([["base", A - 500, 1], ["base", A + 500, 60]]);
   });
 
+  it("plays channel 0 alone on a non-adaptive camera even when the low channel also covers the window", async () => {
+    const high = channel("focus", [[A - 500, 61]], 3840), low = channel("wall", [[A - 500, 61]], 640);
+    const lists = { focus: [[A - 60_000, B + 60_000]] as [number, number][], wall: [[A - 60_000, B + 60_000]] as [number, number][] };
+    const fl = files(), f = recorder({ focus: high, wall: low }, lists);
+    const r = await fetchRecorded(f.exporter, A, B, { files: fl, signal, ops: f.ops, segments: f.segments, adaptive: false });
+    expect(f.asked).toEqual(["focus"]);
+    expect(r).toMatchObject({ base: fl.focus, high: null, seams: { high: null } });
+    // Wall tiles (`lowOnly`) still take the cheap low channel.
+    const flLow = files(), fLow = recorder({ focus: high, wall: low }, lists);
+    const rLow = await fetchRecorded(fLow.exporter, A, B, { files: flLow, signal, ops: fLow.ops, segments: fLow.segments, adaptive: false, lowOnly: true });
+    expect(fLow.asked).toEqual(["wall"]);
+    expect(rLow).toMatchObject({ base: flLow.wall, high: null });
+    // An adaptive camera with the same segment lists still exports both channels (short gaps may be hidden).
+    const flAd = files(), fAd = recorder({ focus: high, wall: low }, lists);
+    const rAd = await fetchRecorded(fAd.exporter, A, B, { files: flAd, signal, ops: fAd.ops, segments: fAd.segments, adaptive: true });
+    expect(fAd.asked.sort()).toEqual(["focus", "wall"]);
+    expect(rAd).toMatchObject({ base: flAd.wall, high: flAd.focus });
+  });
+
+  it("falls back to both channels on a non-adaptive camera when channel 0 comes back short or split", async () => {
+    // Older footage from when the camera was adaptive: segment list hides the gap, export comes back short.
+    const flShort = files(), fShort = recorder({ focus: channel("focus", HIGH, 1920), wall: channel("wall", LOW, 640) }, { focus: [[A - 5000, B]], wall: segsOf(LOW) });
+    const rShort = await fetchRecorded(fShort.exporter, A, B, { files: flShort, signal, ops: fShort.ops, segments: fShort.segments, adaptive: false });
+    expect(rShort).toMatchObject({ base: flShort.wall, high: flShort.focus });
+    // A file-rotation split in channel 0 inside the window: goes straight to both channels.
+    const flSplit = files(), fSplit = recorder({ focus: channel("focus", HIGH, 1920), wall: channel("wall", LOW, 640) }, { focus: [[A - 60_000, A + 20_000], [A + 26_000, B + 60_000]], wall: [[A - 60_000, B + 60_000]] });
+    const rSplit = await fetchRecorded(fSplit.exporter, A, B, { files: flSplit, signal, ops: fSplit.ops, segments: fSplit.segments, adaptive: false });
+    expect(fSplit.asked.sort()).toEqual(["focus", "wall"]);
+    expect(rSplit).toMatchObject({ base: flSplit.wall, high: flSplit.focus });
+  });
+
   it("plays the low channel alone when only it has this stretch", async () => {
     const low = channel("wall", [[A - 500, 61]], 640), fl = files();
     const f = recorder({ focus: channel("focus", [[A - 900_000, 5]], 1920), wall: low }, { focus: [[A - 900_000, A - 896_000]], wall: [[A - 500, A + 59_500]] });

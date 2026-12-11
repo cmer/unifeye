@@ -206,7 +206,7 @@ export class Recordings {
     let moved: Promise<void> | null = null;
     try {
       const r = await fetchRecorded(this.exporter(protectId, startMs, endMs, false), startMs, endMs, {
-        files, signal, segments: this.segments(protectId, startMs, endMs), stamps: this.stamps(protectId, startMs, endMs), context: { protectId }, known: { ...this.known }, lowOnly,
+        files, signal, segments: this.segments(protectId, startMs, endMs), stamps: this.stamps(protectId, startMs, endMs), context: { protectId }, known: { ...this.known }, lowOnly, adaptive: this.adapter().isAdaptive?.(protectId) ?? undefined,
         // The base file is final once handed over: it takes its place now, so the player can start on it.
         onBase: (e) => { moved = rename(e.base, base).then(() => onBase({ info: window(e, { pending: true }), base, high: null })); moved.catch(() => {}); },
       });
@@ -227,7 +227,7 @@ export class Recordings {
   private async exportPiece(protectId: string, startMs: number, endMs: number, path: string, signal: AbortSignal, join: PieceOptions) {
     const files = { focus: `${path}.f`, wall: `${path}.w`, context: `${path}.c` };
     try {
-      return await fetchRecordedFile(this.exporter(protectId, startMs, endMs, true), startMs, endMs, path, { files, signal, ...join, segments: this.segments(protectId, startMs, endMs), stamps: this.stamps(protectId, startMs, endMs), context: { protectId }, known: { ...this.known } });
+      return await fetchRecordedFile(this.exporter(protectId, startMs, endMs, true), startMs, endMs, path, { files, signal, ...join, segments: this.segments(protectId, startMs, endMs), stamps: this.stamps(protectId, startMs, endMs), context: { protectId }, known: { ...this.known }, adaptive: this.adapter().isAdaptive?.(protectId) ?? undefined });
     } finally {
       await Promise.all([files.focus, files.wall, files.context].map((p) => rm(p, { force: true })));
     }

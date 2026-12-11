@@ -134,6 +134,13 @@ export interface FetchOptions {
    * exported only when the low channel has nothing.
    */
   lowOnly?: boolean;
+  /**
+   * Whether the camera records in adaptive mode. When false and the high channel's segment list
+   * covers the whole stretch, channel 0 is exported alone (Protect still records both channels on
+   * continuous cameras). If channel 0 comes back shorter than the stretch (for instance, footage
+   * from before the camera's mode changed), this falls back to both channels.
+   */
+  adaptive?: boolean;
 }
 
 /**
@@ -222,6 +229,18 @@ async function fetchOnce(exportChannel: ExportChannel, startMs: number, endMs: n
     try { return await single("wall"); } catch (e) {
       if (signal.aborted || !isNoRecording(e)) throw e;
       return single("focus");
+    }
+  }
+  // Protect writes both channels even on continuous cameras. When the camera is not in adaptive
+  // mode and channel 0 covers the whole stretch, export it alone; fall back to both channels if the
+  // file comes back short (e.g. older footage from before the camera's mode changed).
+  if (mode === "both" && opts.adaptive === false && segs.focus?.some(([a, b]) => a <= startMs && b + 5000 >= endMs)) {
+    try {
+      await get("focus");
+      const f = await ops.probe(files.focus, signal).catch(() => null);
+      if (!f || f.duration >= span - 1) return alone(await asBase("focus"));
+    } catch (e) {
+      if (signal.aborted || !(isNoRecording(e) || isRecorderBusy(e))) throw e;
     }
   }
   // Both channels: the low one is the base. Without segment lists or stamps, channel 0 decides first.

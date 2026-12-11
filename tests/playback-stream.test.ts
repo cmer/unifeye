@@ -1,6 +1,6 @@
 import { deflateSync } from "node:zlib";
 import { describe, expect, it } from "vitest";
-import { fragmentStart, frameReader, readPackets, RESUME, stampCollector, videoTrack } from "@/server/protect/playback-stream";
+import { fragmentStart, frameReader, QUIET_MS, readPackets, RESUME, stampCollector, videoTrack } from "@/server/protect/playback-stream";
 
 /**
  * Reading the recorder's GOP times from Protect's playback stream, on hand-built messages and MP4
@@ -149,5 +149,9 @@ describe("collecting the stamps", () => {
     // Nor without an init segment to name the video track.
     const d = stampCollector();
     expect(() => { for (const [t, b] of fragment(moof([[2, BigInt(0), KEY]]))) d.frame(t, b); }).toThrow("no video time");
+  });
+
+  it("allows enough silence between fragments for high-bitrate streams under recorder load", () => {
+    expect(QUIET_MS).toBeGreaterThanOrEqual(2000);
   });
 });
