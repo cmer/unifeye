@@ -29,6 +29,8 @@ export interface MediaPort {
 
 /** How far the high file may drift from the base under an `over` before it is moved, and before it is hidden. */
 const DRIFT = 0.25;
+/** Initial and maximum wall-clock seconds to aim ahead when seeking the high file to catch up to a playing base. */
+const CATCH_LEAD = 1.5, CATCH_MAX = 6;
 /** How close a waiting file must sit to where it starts next. */
 const PARKED = 0.05;
 /** Seconds before an entry's end at which it counts as played. */
@@ -50,10 +52,11 @@ export const shouldArm = (ws: number, W: number, now: number) => ws + 2 * W < no
 export const canHandOver = (buffered: MediaPort | null, nextStart: number, now: number) => !!buffered && !buffered.error && nextStart < now - 5000;
 
 /**
- * Where playback stands: the entry playing, and where each file still has to be moved to (a seek
- * not yet carried out because the file was not ready).
+ * Where playback stands: the entry playing, where each file still has to be moved to (a seek not
+ * yet carried out because the file was not ready), and when catching up under an `over`, the
+ * ahead-of-base target the high file was sent to and the wall-clock lead used for it.
  */
-export interface Cursor { i: number; base?: number; high?: number }
+export interface Cursor { i: number; base?: number; high?: number; catchUp?: { to: number; lead: number } }
 
 /**
  * Where each file belongs to show entry `i`, `offset` seconds in. The high file goes to its place in
@@ -114,10 +117,19 @@ export interface Step {
 export function stepEntries(base: MediaPort, high: MediaPort | null, entries: Entry[], cur: Cursor, o: { playing: boolean; rate: number; start?: (m: MediaPort) => void }): Step {
   const start = o.start ?? ((m: MediaPort) => void m.play().catch(() => {}));
   const hi = high && !high.error ? high : null;
-  let i = cur.i, pb = cur.base, ph = cur.high;
+  let i = cur.i, pb = cur.base, ph = cur.high, cu = cur.catchUp;
   const move = (m: MediaPort, t: number) => { if (Math.abs(m.currentTime - t) > PARKED) m.currentTime = t; };
   if (pb != null && base.readyState >= HAVE_METADATA) { move(base, pb); pb = undefined; }
-  if (ph != null && (!hi || hi.readyState >= HAVE_METADATA)) { if (hi) move(hi, ph); ph = undefined; }
+  if (ph != null && (!hi || hi.readyState >= HAVE_METADATA)) {
+    if (hi) {
+      // Under an `over` while playing, a pending seek may already be stale by the time metadata loads:
+      // skip straight to catching up instead of seeking to an already-past frame.
+      const e0 = entries[i], run = o.playing && !base.paused && !base.seeking;
+      const stale = e0?.kind === "over" && pb == null && run && base.readyState >= HAVE_METADATA && ph < e0.high! + (base.currentTime - e0.base) - DRIFT * Math.max(1, o.rate);
+      if (!stale) move(hi, ph);
+    }
+    ph = undefined;
+  }
   // Past the entries already played (several at once after the tab was in the background).
   for (let n = 0; n < 16 && i < entries.length; n++) {
     const e = entries[i];
@@ -127,7 +139,11 @@ export function stepEntries(base: MediaPort, high: MediaPort | null, entries: En
     if (!m.ended && m.currentTime - from < e.len - EPS) break;
     i++;
   }
-  const out = (showHigh: boolean, wall: number | null, handOver = false): Step => ({ cur: { i, ...(pb != null ? { base: pb } : {}), ...(ph != null ? { high: ph } : {}) }, handOver, showHigh, wall });
+  if (i !== cur.i) cu = undefined;
+  const out = (showHigh: boolean, wall: number | null, handOver = false): Step => ({
+    cur: { i, ...(pb != null ? { base: pb } : {}), ...(ph != null ? { high: ph } : {}), ...(cu ? { catchUp: cu } : {}) },
+    handOver, showHigh, wall,
+  });
   const keep = (m: MediaPort, run: boolean) => {
     if (m.playbackRate !== o.rate) m.playbackRate = o.rate;
     if (run) { if (m.paused && !m.ended) start(m); } else if (!m.paused) m.pause();
@@ -153,10 +169,46 @@ export function stepEntries(base: MediaPort, high: MediaPort | null, entries: En
   const wall = wallAt(e, base.currentTime - e.base);
   if (!hi) return out(false, wall);
   if (e.kind === "over") {
-    const want = e.high! + (base.currentTime - e.base);
-    if (ph == null && hi.readyState >= HAVE_METADATA && !hi.seeking && Math.abs(hi.currentTime - want) > DRIFT) hi.currentTime = want;
-    keep(hi, !base.paused && !base.seeking && o.playing);
-    return out(hi.readyState >= HAVE_CURRENT_DATA && !hi.seeking && Math.abs(hi.currentTime - want) <= DRIFT, wall);
+    const want = e.high! + (base.currentTime - e.base), run = !base.paused && !base.seeking && o.playing;
+    const tol = DRIFT * Math.max(1, o.rate), end = e.high! + e.len - EPS;
+    // Aim ahead of a playing base when the high file falls behind: seeking straight to `want`
+    // livelocks whenever a seek takes longer than `tol / rate`, because `base` moves past `want`
+    // before the seek completes. Park at `to` until `base` meets it, backing off the lead if a seek
+    // still misses.
+    const seekAhead = (lead: number) => {
+      const to = Math.min(end, want + lead * o.rate);
+      if (to <= want + tol) { cu = undefined; return; }
+      cu = { to, lead };
+      hi.currentTime = to;
+      keep(hi, false);
+    };
+    if (!run) cu = undefined;
+    if (cu) {
+      if (hi.readyState >= HAVE_METADATA && !hi.seeking) {
+        if (hi.currentTime < want - tol) {
+          seekAhead(Math.min(CATCH_MAX, cu.lead * 2));
+          return out(false, wall);
+        }
+        if (hi.currentTime > want + PARKED) {
+          keep(hi, false);
+          return out(false, wall);
+        }
+        cu = undefined;
+      } else {
+        keep(hi, false);
+        return out(false, wall);
+      }
+    }
+    if (ph == null && hi.readyState >= HAVE_METADATA && !hi.seeking) {
+      const drift = hi.currentTime - want;
+      if (drift < -tol && run) {
+        seekAhead(CATCH_LEAD);
+        return out(false, wall);
+      }
+      if (Math.abs(drift) > tol) hi.currentTime = want;
+    }
+    keep(hi, run);
+    return out(hi.readyState >= HAVE_CURRENT_DATA && !hi.seeking && Math.abs(hi.currentTime - want) <= tol, wall);
   }
   keep(hi, false);
   const up = positionAt(entries, i).high;

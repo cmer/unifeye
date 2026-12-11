@@ -313,6 +313,11 @@ export class UnifiProtectAdapter implements ProtectAdapter {
     return r;
   }
 
+  isAdaptive(id: string): boolean | null {
+    const mode = (this.client?.camera(id)?.config as { recordingSettings?: { mode?: string } } | undefined)?.recordingSettings?.mode;
+    return typeof mode === "string" ? mode === "adaptive" : null;
+  }
+
   /**
    * Protect's own player asks for this list (`playback-history`); it is not part of the published
    * API, so any failure or odd answer gives null and callers carry on without it. A narrow query only

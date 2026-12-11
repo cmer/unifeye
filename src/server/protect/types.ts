@@ -153,6 +153,8 @@ export interface ProtectAdapter {
    * cannot say. Left out by an adapter that has no such times.
    */
   recordedStamps?(protectCameraId: string, startMs: number, endMs: number, quality: "wall" | "focus", signal?: AbortSignal): Promise<number[] | null>;
+  /** Whether the camera records in adaptive mode (high resolution around motion, low otherwise), or null when unknown. */
+  isAdaptive?(protectCameraId: string): boolean | null;
   /** Newest first. The caller has already reduced `protectCameraIds` to authorized cameras. */
   listEvents(q: EventQuery): Promise<ProtectEvent[]>;
   getEvent(id: string): Promise<ProtectEvent | null>;

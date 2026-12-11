@@ -20,8 +20,9 @@ import { deflateSync, inflateSync } from "node:zlib";
 import { WebSocket, type Dispatcher } from "undici";
 
 const BEGIN = 249, INIT = 250, MOOF = 251, END = 255;
-/** Silence that ends the stream once fragments have arrived, and the wait for the first one. */
-const QUIET_MS = 500, FIRST_MS = 5000, LIMIT_MS = 60_000;
+/** Silence that ends the stream once fragments have arrived, and the wait for the first one. High-bitrate streams can pause ~400 ms between messages even on an idle recorder, so 2.5 s avoids truncating stamps mid-stream while still finishing well inside export time. */
+export const QUIET_MS = 2500;
+const FIRST_MS = 5000, LIMIT_MS = 60_000;
 
 function packet(type: number, value: unknown): Buffer {
   const body = deflateSync(Buffer.from(JSON.stringify(value))), head = Buffer.alloc(8);

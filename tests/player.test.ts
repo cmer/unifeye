@@ -104,6 +104,54 @@ describe("recorded playback", () => {
     expect(stepEntries(base, el({ currentTime: 3, readyState: 1 }), entries, { i: 3 }, playing).showHigh).toBe(false);
   });
 
+  it("aims ahead and waits for the base when the high file falls behind, instead of thrashing seeks", () => {
+    // Long over entry (0..30s) so catch-up leads fit comfortably.
+    const long: Entry[] = [E("over", 0, 30, ws, 0)];
+    const base = el({ currentTime: 5 }), high = el({ currentTime: 2 });
+    // Falling behind: aims ahead of `want` (5 + 1.5 = 6.5) and pauses to wait for `base`.
+    let r = stepEntries(base, high, long, { i: 0 }, playing);
+    expect(r.showHigh).toBe(false);
+    expect(high.currentTime).toBe(6.5);
+    expect(high.paused).toBe(true);
+    expect(r.cur.catchUp).toEqual({ to: 6.5, lead: 1.5 });
+    // While `base` approaches 6.5, `high` stays parked without re-seeking.
+    base.currentTime = 5.8;
+    r = stepEntries(base, high, long, r.cur, playing);
+    expect(r.showHigh).toBe(false);
+    expect(high.currentTime).toBe(6.5);
+    expect(high.paused).toBe(true);
+    // Once `base` meets `high`, `high` unpauses and shows cleanly at ~0 drift.
+    base.currentTime = 6.46;
+    r = stepEntries(base, high, long, r.cur, playing);
+    expect(r.showHigh).toBe(true);
+    expect(high.paused).toBe(false);
+    expect(r.cur.catchUp).toBeUndefined();
+    // If a slow seek finishes after `base` already passed it, the lead doubles (1.5 -> 3) instead of looping tightly.
+    base.currentTime = 10; high.currentTime = 8;
+    r = stepEntries(base, high, long, { i: 0 }, playing);
+    expect(high.currentTime).toBe(11.5);
+    base.currentTime = 12; // base passed 11.5 while high was seeking
+    r = stepEntries(base, high, long, r.cur, playing);
+    expect(r.showHigh).toBe(false);
+    expect(high.currentTime).toBe(15);
+    expect(r.cur.catchUp).toEqual({ to: 15, lead: 3 });
+    // Pausing cancels catch-up and snaps `high` straight to the paused frame.
+    r = stepEntries(base, high, long, r.cur, { playing: false, rate: 1 });
+    expect(r.cur.catchUp).toBeUndefined();
+    expect(high.currentTime).toBe(12);
+    expect(r.showHigh).toBe(true);
+  });
+
+  it("skips a stale pending high seek when metadata arrives late under a playing over", () => {
+    const long: Entry[] = [E("over", 0, 30, ws, 0)];
+    const base = el({ currentTime: 5 }), high = el({ currentTime: 0, readyState: 1 });
+    // `high: 0.4` was queued at t=0.4s, before metadata loaded; by now `want` is 5.0.
+    const r = stepEntries(base, high, long, { i: 0, high: 0.4 }, playing);
+    expect(high.currentTime).toBe(6.5);
+    expect(r.cur.high).toBeUndefined();
+    expect(r.cur.catchUp).toEqual({ to: 6.5, lead: 1.5 });
+  });
+
   it("plays a moment only the high file has with the base waiting, then the base takes over again", () => {
     const base = el({ currentTime: 20 }), high = el({ currentTime: 6 });
     let r = stepEntries(base, high, entries, { i: 3 }, playing);

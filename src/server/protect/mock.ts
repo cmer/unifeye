@@ -181,6 +181,7 @@ export class MockProtectAdapter implements ProtectAdapter {
     if (login.password === "wrong") return { ok: false, reason: "login" };
     return { ok: true, video: "H264", audio: c.mic ? "MPEG4-GENERIC" : null };
   }
+  isAdaptive(id: string): boolean { return this.adaptive.has(id); }
   async recordedSegments(id: string, fromMs: number, toMs: number, quality: "wall" | "focus"): Promise<[number, number][] | null> {
     this.guard();
     const c = this.cam(id), r = this.ranges(c, fromMs - 30 * 60_000, toMs);
