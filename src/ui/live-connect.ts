@@ -62,7 +62,9 @@ export function candidateFragment(offer: string, candidates: { candidate: string
  * as it finds them (trickle ICE). Waiting for all of them before sending cost up to 1.5 s, and longer
  * when a relay is slow to answer. Throws the API's error when the server refuses.
  */
-export async function openLive(cameraId: string, quality: "wall" | "focus", rtc: RTCConfiguration): Promise<LiveConn> {
+export async function openLive(cameraId: string, quality: "wall" | "focus", rtc: RTCConfiguration, signal?: AbortSignal): Promise<LiveConn> {
+  const aborted = () => signal?.reason ?? new DOMException("Aborted", "AbortError");
+  if (signal?.aborted) throw aborted();
   const pc = new RTCPeerConnection(rtc);
   try {
     pc.addTransceiver("video", { direction: "recvonly" });
@@ -89,12 +91,15 @@ export async function openLive(cameraId: string, quality: "wall" | "focus", rtc:
       if (conn) later();
     };
     await pc.setLocalDescription(await pc.createOffer());
+    if (signal?.aborted) throw aborted();
     offer = pc.localDescription!.sdp;
     for (const k of kindsIn(offer)) gathered.add(k);
     let source: string | null = null;
-    const ans = await api<{ sdp: string; location: string | null }>(`/media/live/${cameraId}/whep?q=${quality}`, { method: "POST", raw: offer, onHeaders: (h) => { source = h.get("x-video-source"); } });
+    const ans = await api<{ sdp: string; location: string | null }>(`/media/live/${cameraId}/whep?q=${quality}`, { method: "POST", raw: offer, signal, onHeaders: (h) => { source = h.get("x-video-source"); } });
     conn = { pc, resource: ans.location, source, answeredAt: 0, gathered, offered: kindsIn(ans.sdp) };
+    if (signal?.aborted) { releaseLive(conn); throw aborted(); }
     try { await pc.setRemoteDescription({ type: "answer", sdp: ans.sdp }); } catch (e) { releaseLive(conn); throw e; }
+    if (signal?.aborted) { releaseLive(conn); throw aborted(); }
     conn.answeredAt = performance.now();
     send();
     return conn;
@@ -149,16 +154,19 @@ export function reportWebrtcFailure(r: { cameraId: string; quality: "wall" | "fo
 
 // ---- Connections waiting for a player ----
 
-const parked = new Map<string, { conn: Promise<LiveConn>; timer: ReturnType<typeof setTimeout> }>();
+const parked = new Map<string, { conn: Promise<LiveConn>; timer: ReturnType<typeof setTimeout>; abort?: () => void }>();
+/** Remembers how to cancel an in-flight open if a player claims it and parks it back unused. */
+const aborts = new WeakMap<Promise<LiveConn>, () => void>();
 const keyOf = (cameraId: string, quality: "wall" | "focus") => `${cameraId}:${quality}`;
 let hooked = false;
 
-/** Releases a connection nobody claimed. */
+/** Releases a connection nobody claimed, cancelling any in-flight offer first. */
 function drop(key: string) {
   const p = parked.get(key);
   if (!p) return;
   parked.delete(key);
   clearTimeout(p.timer);
+  p.abort?.();
   void p.conn.then(releaseLive, () => {});
 }
 
@@ -166,7 +174,7 @@ function drop(key: string) {
  * Holds a connection for the player that is about to show this camera, releasing it after `ms` if
  * none takes it. A connection already waiting for the same stream is released first.
  */
-export function parkLive(cameraId: string, quality: "wall" | "focus", conn: Promise<LiveConn>, ms: number) {
+export function parkLive(cameraId: string, quality: "wall" | "focus", conn: Promise<LiveConn>, ms: number, abort?: () => void) {
   if (!hooked && typeof window !== "undefined") {
     hooked = true;
     // Released on the way out too, like a tile's own stream.
@@ -174,9 +182,11 @@ export function parkLive(cameraId: string, quality: "wall" | "focus", conn: Prom
   }
   const key = keyOf(cameraId, quality);
   drop(key);
+  const cancel = abort ?? aborts.get(conn);
+  if (cancel) aborts.set(conn, cancel);
   // A failed open has nothing to release; forget it so the player opens its own.
   conn.catch(() => { if (parked.get(key)?.conn === conn) { clearTimeout(parked.get(key)!.timer); parked.delete(key); } });
-  parked.set(key, { conn, timer: setTimeout(() => drop(key), ms) });
+  parked.set(key, { conn, timer: setTimeout(() => drop(key), ms), abort: cancel });
 }
 
 /** Takes the connection waiting for this stream, if there is one. The caller now owns it. */
@@ -193,3 +203,8 @@ export const isParked = (cameraId: string, quality: "wall" | "focus") => parked.
 
 /** Releases a waiting connection for this stream, if any. */
 export const dropLive = (cameraId: string, quality: "wall" | "focus") => drop(keyOf(cameraId, quality));
+
+/** Releases every waiting connection, or only those of one quality. */
+export function dropParked(quality?: "wall" | "focus") {
+  for (const k of [...parked.keys()]) if (!quality || k.endsWith(`:${quality}`)) drop(k);
+}

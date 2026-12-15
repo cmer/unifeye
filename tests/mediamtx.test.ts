@@ -235,6 +235,16 @@ describe("MediaMTX adapter: a path MediaMTX says is not configured", () => {
     answer = (_, res) => ok(res);
     await relay.ensureStream("c_a_wall", src);
     expect(seen).toHaveLength(0); // still cached: an ordinary failure is not a missing path
+    // An aborted WHEP offer stops the upstream request without dropping the path cache.
+    const ctl = new AbortController();
+    let heldRes: ServerResponse | undefined;
+    answer = (_, res) => { heldRes = res; ctl.abort(); };
+    await expect(relay.whepCreate("c_a_wall", "t", "o", ctl.signal)).rejects.toThrow();
+    heldRes?.end();
+    seen = [];
+    answer = (_, res) => ok(res);
+    await relay.ensureStream("c_a_wall", src);
+    expect(seen).toHaveLength(0); // still cached: a cancelled browser request is not a dead relay
     answer = (r, res) => json(res, 400, phrase("c_cam2_wall"));
     await expect(relay.ensureStream("c_cam2_wall", src)).rejects.toThrow(/path setup failed \(400\)/);
     expect(lines().slice(0, 2)).toEqual(["POST /v3/config/paths/add/c_cam2_wall", "POST /v3/config/paths/replace/c_cam2_wall"]);

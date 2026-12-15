@@ -468,10 +468,10 @@ Production logs (2026-12-07) put FFmpeg's part at 1 to 5 s, 2 s median. Several 
   (`handOffLive` and `WALL_KEEP_MS` in `src/ui/live.tsx`) instead of closing them. The camera page
   shows that camera's until its own full-size stream has a picture (at most 20 s), and going back
   to the wall reattaches them all, already playing, instead of starting every tile again. Until
-  then they keep arriving in the background, so the wall's bandwidth stays in use for that minute. Resting the mouse on a wall tile for 300 ms, or pressing it, opens
-  that camera's full-size stream ahead of the page (`prepareLive`); unclaimed, it is closed after
-  8 s or when the pointer leaves. Only one is prepared at a time, and never on touch, where a scroll
-  would start streams for nothing. Both are ordinary WHEP sessions with their own tickets, opened
+  then they keep arriving in the background, so the wall's bandwidth stays in use for that minute. Unclaimed wall streams are dropped as soon as another wall settles or the viewer leaves live pages. Resting the mouse on a wall tile for 300 ms, or pressing it, opens
+  that camera's full-size stream ahead of the page (`prepareLive`); unclaimed, it is closed (or aborted if still starting) after
+  8 s or when the pointer leaves. Only one is prepared at a time, and never on touch or while scrolling, where a scroll
+  would start streams for nothing. While scrolling a wall, off-screen tiles stop and abort in-flight offers at once, and newly visible rows wait 250 ms after scrolling pauses before starting (`src/ui/wall-streams.ts`). Both are ordinary WHEP sessions with their own tickets, opened
   and counted like any other, so access checks and the stream limit apply unchanged. A connection a
   player took but did not use goes back for 1.5 s, because React may mount the player again at once.
 

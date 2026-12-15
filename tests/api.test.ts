@@ -18,12 +18,12 @@ function sess(userId: string, fresh = false) {
   if (!t) { const c = f.sessions.create(userId, {}); t = { token: c.token, csrf: c.session.csrfSecret }; tokens.set(userId, t); }
   return t;
 }
-async function call(userId: string | null, method: string, path: string, o: { body?: unknown; raw?: string; preview?: string; csrf?: boolean; headers?: Record<string, string>; session?: { token: string; csrf: string } } = {}) {
+async function call(userId: string | null, method: string, path: string, o: { body?: unknown; raw?: string; preview?: string; csrf?: boolean; headers?: Record<string, string>; session?: { token: string; csrf: string }; signal?: AbortSignal } = {}) {
   const h: Record<string, string> = { ...o.headers };
   if (userId) { const t = o.session ?? sess(userId); h.cookie = `unifeye_session=${t.token}`; if (o.csrf !== false && method !== "GET") h["x-csrf-token"] = t.csrf; }
   if (o.preview) h["x-unifeye-preview"] = o.preview;
   if (o.body !== undefined) h["content-type"] = "application/json";
-  const res = await handleApi(new Request(`http://localhost:3000/api${path}`, { method, headers: h, body: o.raw ?? (o.body === undefined ? undefined : JSON.stringify(o.body)) }));
+  const res = await handleApi(new Request(`http://localhost:3000/api${path}`, { method, headers: h, body: o.raw ?? (o.body === undefined ? undefined : JSON.stringify(o.body)), signal: o.signal }));
   const text = res.headers.get("content-type")?.includes("json") ? await res.clone().text() : "";
   return { res, status: res.status, data: text ? JSON.parse(text) : undefined, text };
 }
@@ -509,7 +509,7 @@ describe("clip exports made during See as staff", () => {
 
 // The relay here is the in-memory one from the fixture. It asks the gateway (`Media.admit`) before admitting any reader.
 describe("media tickets and active-stream revocation", () => {
-  const whep = (userId: string, camera: string, q = "") => call(userId, "POST", `/media/live/${f.cam[camera]}/whep${q}`, { raw: "v=0 offer" });
+  const whep = (userId: string, camera: string, q = "", signal?: AbortSignal) => call(userId, "POST", `/media/live/${f.cam[camera]}/whep${q}`, { raw: "v=0 offer", signal });
   const hls = (userId: string | null, camera: string, file: string) => call(userId, "GET", `/media/live/${f.cam[camera]}/hls/wall/${file}`);
   const kicked = (id: string, ms = 2000) => wait(async () => f.relay.kicked.includes(id), ms); // well inside the 30 s bound
 
@@ -562,6 +562,26 @@ describe("media tickets and active-stream revocation", () => {
     expect((await whep(f.u.front, "Loading Dock", "?q=wall")).status).toBe(502);
     f.relay.whepFailsAfterAdmit = false;
     expect((await whep(f.u.front, "Loading Dock", "?q=focus")).status).toBe(201); // the failed one left no slot behind
+  });
+  it("frees a stream slot and kicks the reader when an in-flight WebRTC offer is aborted or throws after admission", async () => {
+    (config() as { MAX_WALL_STREAMS: number }).MAX_WALL_STREAMS = -1; // a limit of 2 streams
+    expect((await whep(f.u.front, "Front Entrance", "?q=wall")).status).toBe(201);
+    // Aborted while MediaMTX is waiting for the stream to start after the hook admitted the reader.
+    const release = f.relay.holdWhep();
+    const ctl = new AbortController();
+    const pending = whep(f.u.front, "Loading Dock", "?q=wall", ctl.signal);
+    await wait(async () => f.relay.tickets.length === 2, 2000);
+    ctl.abort();
+    expect((await pending).status).toBe(499);
+    release();
+    expect(f.relay.kicked).toHaveLength(1);
+    // A relay timeout or disconnect after admission frees the slot too.
+    f.relay.whepThrowsAfterAdmit = true;
+    expect((await whep(f.u.front, "Loading Dock", "?q=wall")).status).toBe(503);
+    f.relay.whepThrowsAfterAdmit = false;
+    expect(f.relay.kicked).toHaveLength(2);
+    // Neither left a slot behind: the second stream slot is still available.
+    expect((await whep(f.u.front, "Loading Dock", "?q=focus")).status).toBe(201);
   });
   it("releases an HLS stream's slot as soon as the player stops it, and only that session's", async () => {
     (config() as { MAX_WALL_STREAMS: number }).MAX_WALL_STREAMS = -1; // a limit of 2 streams

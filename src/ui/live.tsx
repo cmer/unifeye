@@ -79,11 +79,18 @@ export function prepareLive(cameraId: string) {
   if (webrtcSkipped() || isParked(cameraId, "focus")) return;
   if (prepared && prepared !== cameraId) dropLive(prepared, "focus");
   prepared = cameraId;
-  const conn = rtcConfiguration().then((rtc) => { if (!rtc) throw new Error("relay down"); return openLive(cameraId, "focus", rtc); });
-  parkLive(cameraId, "focus", conn, PREPARED_MS);
+  const ctl = new AbortController();
+  const conn = rtcConfiguration().then((rtc) => {
+    if (ctl.signal.aborted) throw ctl.signal.reason ?? new DOMException("Aborted", "AbortError");
+    if (!rtc) throw new Error("relay down");
+    return openLive(cameraId, "focus", rtc, ctl.signal);
+  });
+  parkLive(cameraId, "focus", conn, PREPARED_MS, () => ctl.abort());
 }
 /** The pointer came to rest on a camera: prepare it if it stays a moment. */
 export const intendLive = (cameraId: string) => { clearTimeout(intentTimer); intentTimer = setTimeout(() => prepareLive(cameraId), INTENT_MS); };
+/** Stops a pending hover prepare before it fires (for example when the wall starts scrolling). */
+export const cancelIntent = () => { clearTimeout(intentTimer); };
 /** The pointer left without opening the camera. */
 export const abandonLive = (cameraId: string) => {
   clearTimeout(intentTimer);
@@ -158,6 +165,7 @@ export function LiveVideo({ cameraId, quality, active, online, className = "", o
   useEffect(() => {
     if (!active || !online) return;
     const el = video.current!;
+    const ctl = new AbortController();
     let closed = false, unwatch: (() => void) | undefined, pc: RTCPeerConnection | undefined, resource: string | null = null, hls: { destroy(): void } | undefined, timer: ReturnType<typeof setTimeout> | undefined, timer2: ReturnType<typeof setTimeout> | undefined, stallTimer: ReturnType<typeof setInterval> | undefined;
     const retry = () => { if (closed) return; setState("connecting"); timer = setTimeout(() => setAttempt((n) => n + 1), Math.min(3000 * (attempt + 1), 15000)); };
     const busy = () => { if (closed) return; diag.current?.refused(); setState("connecting"); timer = setTimeout(() => setWake((n) => n + 1), BUSY_RETRY_MS); };
@@ -177,7 +185,7 @@ export function LiveVideo({ cameraId, quality, active, online, className = "", o
       if (closed) return;
       hlsOpen = true;
       // Ask once ourselves: the browser's own HLS player hides the status, and a refusal for now must wait, not fail.
-      try { await api(`${stream}/index.m3u8`, { onHeaders: (h) => { if (!closed) setSource(sourceOf(h)); } }); } catch (e) { if (closed) return; if (e instanceof ApiError && e.status === 429) return busy(); }
+      try { await api(`${stream}/index.m3u8`, { signal: ctl.signal, onHeaders: (h) => { if (!closed) setSource(sourceOf(h)); } }); } catch (e) { if (closed) return; if (e instanceof ApiError && e.status === 429) { hlsOpen = false; return busy(); } }
       if (closed) return;
       const src = mediaUrl(`/api${stream}/index.m3u8`);
       try {
@@ -288,7 +296,7 @@ export function LiveVideo({ cameraId, quality, active, online, className = "", o
           if (closed) return;
           // The relay is the only way in and it isn't answering. Not remembered like `unreachable`: the server knows when it is back.
           if (!rtc && force !== "webrtc") { recordProblem({ kind: "webrtc", cameraId, title: "Relay not answering, switched to HLS" }); reportWebrtcFailure({ cameraId, quality, reason: "relay_down" }); void viaHls(); return; }
-          conn = await openLive(cameraId, quality, rtc ?? {});
+          conn = await openLive(cameraId, quality, rtc ?? {}, ctl.signal);
         }
         // The tile stopped while the offer was on its way, so cleanup had nothing to release yet.
         // Release it now: otherwise the session holds one of this tab's stream slots until it times out.
@@ -341,6 +349,7 @@ export function LiveVideo({ cameraId, quality, active, online, className = "", o
     })();
     function cleanup() {
       closed = true;
+      ctl.abort();
       removeEventListener("pagehide", onHide);
       unwatch?.();
       if (frameCb !== undefined) el.cancelVideoFrameCallback(frameCb);
