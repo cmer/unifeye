@@ -1,5 +1,11 @@
 # CHANGELOG
 
+## 1.9.2 - 2026-12-15
+
+### Fixed
+- Recorded playback on continuous high-resolution cameras no longer drops to low quality, and adaptive recordings recover more smoothly when the sharp video lags behind.
+- Scrolling quickly down a large camera wall or switching views no longer hits the live stream limit.
+
 ## 1.9.1 - 2026-12-11
 
 ### Fixed
