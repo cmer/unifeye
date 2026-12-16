@@ -15,6 +15,7 @@ import { Admin } from "./admin";
 import { CommandPalette, openPalette, shortcutLabel } from "./command-palette";
 import { api, ApiError, setCsrf, setPreviewToken, zoneFor, type Me } from "./api";
 import { DiagnosticsDialog } from "./diagnostics-dialog";
+import { dropParked } from "./live-connect";
 import { placeKey, rememberPlace } from "./recent";
 import { ManageViews } from "./manage-views";
 import { Player } from "./player";
@@ -77,6 +78,9 @@ export function App() {
 
   // Recent cameras and views for the command palette. Not during a preview: the cameras are the subject's.
   useEffect(() => { const k = me && loc && !me.preview ? placeKey(loc.path, loc.query, me.landing.viewId) : null; if (k) rememberPlace(me!.user.id, k); }, [me, loc]);
+  // Leaving live pages drops any parked streams kept for returning to the wall.
+  const firstSeg = loc?.path.split("/").filter(Boolean)[0];
+  useEffect(() => { if (firstSeg === "activity" || firstSeg === "views" || firstSeg === "admin") dropParked(); }, [firstSeg]);
   const setPref = useCallback((key: string, value: unknown) => {
     setPrefs((p) => ({ ...p, [key]: value }));
     if (!me?.preview) api("/preferences", { method: "PUT", body: { key, value } }).catch(() => {}); // a preview never writes the subject's preferences

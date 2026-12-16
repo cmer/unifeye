@@ -7,11 +7,13 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { api, ApiError, fmtTime, type Camera } from "./api";
 import { Empty, fail, RecMark, SidebarOpener, useApp, useRecording } from "./app";
-import { abandonLive, handOffLive, intendLive, LiveVideo, prepareLive } from "./live";
+import { abandonLive, cancelIntent, handOffLive, intendLive, LiveVideo, prepareLive } from "./live";
+import { dropParked } from "./live-connect";
 import { SoundButton, useSound } from "./sound";
 import { LoadingSpinner, RecordedVideo } from "./recorded-video";
 import { ScrubStill } from "./scrub-still";
 import { RewindBar, useRewind } from "./wall-rewind";
+import { nextPlayIds, SCROLL_SETTLE_MS } from "./wall-streams";
 import { useSidebar } from "@/components/ui/sidebar";
 
 interface ViewData { id: string; name: string; type: string; columns: number; cameras: Camera[] }
@@ -37,6 +39,10 @@ export function Wall({ viewId }: { viewId?: string }) {
    * visibility check missed. Each stays until it scrolls off screen or two newer ones replace it.
    */
   const [hovered, setHovered] = useState<string[]>([]);
+  /** While the wall is scrolling, the tiles that were already playing when scrolling began (null when settled). */
+  const [scrollKept, setScrollKept] = useState<string[] | null>(null);
+  const scrolling = useRef(false);
+  const playingRef = useRef<string[]>([]);
   /** Which streaming tiles carry sound (missing or null while unknown), and the one camera playing it. */
   const [audio, setAudio] = useState<Record<string, boolean | null>>({});
   const sound = useSound();
@@ -86,11 +92,36 @@ export function Wall({ viewId }: { viewId?: string }) {
     return () => { io.disconnect(); nearIo.disconnect(); };
   }, [shown, cols]);
   const extra = useMemo(() => hovered.filter((id) => shown.some((c) => c.id === id)), [hovered, shown]);
-  // Live and rewound alike: the first MAX_WALL_STREAMS tiles on screen play, plus any started by pointing
-  // at them. Rewound tiles play the recording in low resolution (`RecordedVideo`'s `low`).
-  const playIds = useMemo(() => { const first = shown.filter((c) => visible.includes(c.id)).slice(0, me.limits.maxStreams).map((c) => c.id); return shown.map((c) => c.id).filter((id) => first.includes(id) || extra.includes(id)); }, [shown, visible, extra, me.limits.maxStreams]);
-  const streaming = useMemo(() => new Set(playIds), [playIds]);
   const shownIds = useMemo(() => shown.map((c) => c.id), [shown]);
+  // Live and rewound alike: the first MAX_WALL_STREAMS tiles on screen play, plus any started by pointing
+  // at them. While scrolling, off-screen tiles stop at once and newly visible rows wait until scrolling pauses.
+  const playIds = useMemo(() => nextPlayIds({ shown: shownIds, visible, extra, max: me.limits.maxStreams, scrollKept }), [shownIds, visible, extra, me.limits.maxStreams, scrollKept]);
+  const streaming = useMemo(() => new Set(playIds), [playIds]);
+  useEffect(() => { playingRef.current = playIds; }, [playIds]);
+  useEffect(() => {
+    const el = root.current;
+    if (!el) return;
+    let settle: ReturnType<typeof setTimeout> | undefined;
+    const onScroll = () => {
+      cancelIntent();
+      if (!scrolling.current) {
+        scrolling.current = true;
+        setScrollKept(playingRef.current);
+      }
+      clearTimeout(settle);
+      settle = setTimeout(() => {
+        scrolling.current = false;
+        setScrollKept(null);
+      }, SCROLL_SETTLE_MS);
+    };
+    el.addEventListener("scroll", onScroll, { passive: true });
+    return () => { clearTimeout(settle); scrolling.current = false; cancelIntent(); el.removeEventListener("scroll", onScroll); };
+  }, []);
+  // Release any parked wall streams left over from another view or scroll position once this wall's
+  // visible tiles have had a chance to claim the ones they need.
+  useEffect(() => {
+    if (data && scrollKept === null && (shown.length === 0 || visible.length > 0)) dropParked("wall");
+  }, [data, scrollKept, shown.length, visible.length]);
   // Opening a camera from a rewound wall keeps the moment in the address (`at`), so coming back carries on from there.
   const [startAt] = useState(() => Number(loc.query.get("at")) || undefined);
   /** The oldest recording among the cameras shown, so the rewind's timeline slides back that far. */
@@ -139,6 +170,7 @@ export function Wall({ viewId }: { viewId?: string }) {
         return (
         <div key={c.id} data-cam={c.id} className="group relative aspect-video overflow-hidden bg-black text-white"
           onPointerEnter={(e) => {
+            if (scrolling.current) return;
             if (!(past ? playIds.includes(c.id) : streaming.has(c.id))) setHovered((h) => [...h.filter((x) => x !== c.id), c.id].slice(-2));
             // Start the camera's full-size stream while the pointer rests here, so opening it is quick. Not on touch: a tap opens at once, and a scroll would start streams for nothing.
             if (e.pointerType === "mouse" && !past && !down && c.online) intendLive(c.id);

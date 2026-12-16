@@ -55,7 +55,7 @@ export interface Relay {
   ensureStream(stream: string, source: LiveSource): Promise<void>;
 
   /** Offers a WebRTC reader to the relay. The relay asks the auth hook with `ticket` before answering. */
-  whepCreate(stream: string, ticket: string, sdpOffer: string): Promise<WhepAnswer>;
+  whepCreate(stream: string, ticket: string, sdpOffer: string, signal?: AbortSignal): Promise<WhepAnswer>;
   /** ICE trickle. Returns the HTTP status to hand back to the browser. */
   whepTrickle(stream: string, resource: string, body: string | undefined, headers: Record<string, string>): Promise<number>;
   /** Teardown. Returns the HTTP status to hand back to the browser. */

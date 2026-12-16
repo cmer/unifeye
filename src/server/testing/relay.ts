@@ -20,6 +20,8 @@ export class MemoryRelay implements Relay {
   down = false;
   /** WebRTC offers are admitted by the hook, then fail (as when the camera stops sending): the reader is gone. */
   whepFailsAfterAdmit = false;
+  /** WebRTC offers are admitted by the hook, then throw RelayUnavailable (as on a 25 s fetch timeout). */
+  whepThrowsAfterAdmit = false;
   readonly streams = new Map<string, LiveSource>();
   /** Every ticket presented by a reader, in order. */
   readonly tickets: string[] = [];
@@ -29,6 +31,7 @@ export class MemoryRelay implements Relay {
   private admitReader: (r: ReaderRequest) => boolean = () => false;
   private seq = 0;
   private held: Promise<void> | null = null;
+  private heldWhep: Promise<void> | null = null;
 
   /** Who decides whether a reader may read. Until this is called, every reader is refused. */
   connect(admit: (r: ReaderRequest) => boolean) { this.admitReader = admit; }
@@ -40,6 +43,8 @@ export class MemoryRelay implements Relay {
   intruder(kind: ReaderKind, stream = "c_unknown_wall") { const id = `intruder-${++this.seq}`; this.sessions.set(id, { kind, stream }); return id; }
   /** Makes `readers()` wait until the returned function is called, to hold a sweep mid-flight. */
   holdListing() { let release = () => {}; this.held = new Promise((r) => { release = () => { this.held = null; r(); }; }); return release; }
+  /** Makes `whepCreate()` pause after admitting the reader until the returned function is called. */
+  holdWhep() { let release = () => {}; this.heldWhep = new Promise((r) => { release = () => { this.heldWhep = null; r(); }; }); return release; }
   /** A relay restart: streams and readers are gone. */
   restart() { this.streams.clear(); this.sessions.clear(); }
 
@@ -53,11 +58,20 @@ export class MemoryRelay implements Relay {
   async healthy() { return !this.down; }
   async ensureStream(stream: string, source: LiveSource) { this.up(); this.streams.set(stream, source); }
 
-  async whepCreate(stream: string, ticket: string): Promise<WhepAnswer> {
+  async whepCreate(stream: string, ticket: string, _sdpOffer?: string, signal?: AbortSignal): Promise<WhepAnswer> {
     this.up();
     if (!this.streams.has(stream)) return { outcome: "no_stream" };
     const id = `webrtc-${++this.seq}`;
     if (!this.admit("webrtc", stream, ticket, id)) return { outcome: "failed" };
+    if (this.heldWhep) {
+      await new Promise<void>((resolve, reject) => {
+        if (signal?.aborted) return reject(signal.reason ?? new DOMException("Aborted", "AbortError"));
+        const onAbort = () => reject(signal!.reason ?? new DOMException("Aborted", "AbortError"));
+        signal?.addEventListener("abort", onAbort, { once: true });
+        void this.heldWhep!.then(() => { signal?.removeEventListener("abort", onAbort); resolve(); });
+      });
+    }
+    if (this.whepThrowsAfterAdmit) throw new RelayUnavailable();
     if (this.whepFailsAfterAdmit) return { outcome: "failed" };
     const resource = `whep-${id}-resource`;
     this.sessions.set(id, { kind: "webrtc", stream, resource });

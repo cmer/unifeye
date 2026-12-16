@@ -291,8 +291,12 @@ export class MediaMtxRelay implements Relay {
     this.known.set(name, hash);
   }
 
-  async whepCreate(stream: string, ticket: string, sdpOffer: string): Promise<WhepAnswer> {
-    const run = () => fetch(`${config().MEDIAMTX_WHEP_URL}/${stream}/whep`, { method: "POST", headers: { "content-type": "application/sdp", authorization: `Bearer ${ticket}` }, body: sdpOffer, signal: AbortSignal.timeout(STREAM_FETCH_TIMEOUT_MS) }).catch(() => { throw this.unreachable(); });
+  async whepCreate(stream: string, ticket: string, sdpOffer: string, signal?: AbortSignal): Promise<WhepAnswer> {
+    const run = () => {
+      const sig = signal ? AbortSignal.any([signal, AbortSignal.timeout(STREAM_FETCH_TIMEOUT_MS)]) : AbortSignal.timeout(STREAM_FETCH_TIMEOUT_MS);
+      return fetch(`${config().MEDIAMTX_WHEP_URL}/${stream}/whep`, { method: "POST", headers: { "content-type": "application/sdp", authorization: `Bearer ${ticket}` }, body: sdpOffer, signal: sig })
+        .catch((e) => { if (signal?.aborted) throw e; throw this.unreachable(); });
+    };
     const r = await this.repair(await run(), run, stream);
     if (r.status === 404) { this.known.delete(stream); return { outcome: "no_stream" }; }
     if (r.status !== 201) return { outcome: "failed" };

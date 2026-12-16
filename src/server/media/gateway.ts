@@ -5,7 +5,7 @@ import { config } from "../config";
 import type { ProtectAdapter } from "../protect/types";
 import { HttpError, log, notFound, randomToken } from "../util";
 import type { DirectVideo } from "./direct";
-import { RelayUnavailable, type HlsReader, type ReaderKind, type ReaderRequest, type Relay } from "./relay";
+import { RelayUnavailable, type HlsReader, type ReaderKind, type ReaderRequest, type Relay, type WhepAnswer } from "./relay";
 
 export type Quality = "wall" | "focus";
 /** Where a live stream is read from. "fallback": the camera is set to stream directly but can't right now, so the recorder is used. */
@@ -108,13 +108,31 @@ export class Media {
   }
 
   // ---- WebRTC (WHEP). Signalling is proxied; media flows over ICE to MediaMTX's UDP/TCP port. ----
-  async whepCreate(a: Actor, cameraId: string, q: Quality, sdpOffer: string) {
+  async whepCreate(a: Actor, cameraId: string, q: Quality, sdpOffer: string, signal?: AbortSignal) {
     const { ticket, path, source } = await this.issue(a, cameraId, q, "webrtc");
+    if (signal?.aborted) { this.tickets.delete(ticket); throw new HttpError(499, "aborted", "Request aborted"); }
     let readerId: string | undefined;
-    const r = await this.relay.whepCreate(path, ticket, sdpOffer).catch(relayDown).finally(() => {
+    let r: WhepAnswer;
+    try {
+      r = await this.relay.whepCreate(path, ticket, sdpOffer, signal);
+    } catch (e) {
       readerId = this.admitted.get(ticket);
       this.tickets.delete(ticket); this.admitted.delete(ticket);
-    });
+      // The hook may have admitted a reader before the offer aborted, timed out or failed.
+      // Free its slot and kick it now instead of waiting for later sweeps.
+      if (readerId) { this.live.delete(readerId); await this.relay.kick("webrtc", readerId); }
+      if (signal?.aborted) throw new HttpError(499, "aborted", "Request aborted");
+      return relayDown(e);
+    }
+    readerId = this.admitted.get(ticket);
+    this.tickets.delete(ticket); this.admitted.delete(ticket);
+    if (signal?.aborted) {
+      // The browser cancelled just as the relay answered: tear the session down at once.
+      if (readerId) this.live.delete(readerId);
+      if (r.outcome === "created") await this.relay.whepClose(path, r.resource, {}).catch(() => {});
+      else if (readerId) await this.relay.kick("webrtc", readerId);
+      throw new HttpError(499, "aborted", "Request aborted");
+    }
     if (r.outcome !== "created") {
       // The hook may have admitted a reader before the offer failed (the camera stopped sending, for
       // example). Nobody will tear it down, so free its slot now instead of after the next sweeps.
@@ -123,7 +141,10 @@ export class Media {
       throw new HttpError(r.outcome === "no_stream" ? 409 : 502, r.outcome === "no_stream" ? "no_live_stream" : "relay_error");
     }
     const secret = r.resource;
-    if (!/^[A-Za-z0-9-]{8,80}$/.test(secret)) throw new HttpError(502, "relay_error");
+    if (!/^[A-Za-z0-9-]{8,80}$/.test(secret)) {
+      if (readerId) { this.live.delete(readerId); await this.relay.kick("webrtc", readerId); }
+      throw new HttpError(502, "relay_error");
+    }
     this.whep.set(secret, { ...this.access.grant(a, cameraId), path, readerId });
     return { sdp: r.sdp, secret, etag: r.etag, source };
   }
@@ -206,6 +227,7 @@ export class Media {
         for (const s of active) if (!this.live.has(s.id)) { await this.relay.kick(kind, s.id); kicked++; }
         for (const [id, l] of this.live) if (l.kind === kind && !ids.has(id) && t - l.since > 20_000) this.live.delete(id);
       }
+      for (const [k, v] of this.whep) if (v.readerId && !this.live.has(v.readerId)) this.whep.delete(k);
       this.lastSweepAt = Date.now();
     } finally {
       this.sweeping = false;
